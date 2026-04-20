@@ -19,6 +19,9 @@ chroma_db/
 # Quiz history
 quiz_history.json
 
+# Logs
+logs/
+
 # Notes data
 notes/*.md
 !notes/.gitkeep
