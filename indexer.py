@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,19 +34,60 @@ def _get_manifest_path(persist_dir: Path) -> Path:
     return persist_dir / "manifest.json"
 
 
-def _load_manifest(persist_dir: Path) -> dict[str, float]:
-    """加载索引清单（文件路径 -> 修改时间 映射）。"""
+def _compute_file_md5(filepath: str | Path) -> str:
+    """计算文件的 MD5 哈希值。"""
+    md5 = hashlib.md5()
+    with open(filepath, "rb") as f:
+        for chunk in iter(lambda: f.read(8192), b""):
+            md5.update(chunk)
+    return md5.hexdigest()
+
+
+def _to_relative_path(filepath: str | Path) -> str:
+    """将绝对路径转换为相对于 BASE_DIR 的相对路径。"""
+    try:
+        return str(Path(filepath).relative_to(config.BASE_DIR)).replace("\\", "/")
+    except ValueError:
+        return str(filepath).replace("\\", "/")
+
+
+def _to_absolute_path(rel_path: str) -> str:
+    """将相对路径转换为绝对路径。"""
+    p = Path(rel_path)
+    if p.is_absolute():
+        return str(p)
+    return str(config.BASE_DIR / p)
+
+
+def _load_manifest(persist_dir: Path) -> dict[str, str]:
+    """加载索引清单（相对路径 -> MD5 哈希 映射）。
+
+    自动将旧版绝对路径 key 迁移为相对路径。
+    """
     manifest_path = _get_manifest_path(persist_dir)
     if not manifest_path.exists():
         return {}
     try:
         with open(manifest_path, "r", encoding="utf-8") as f:
-            return json.load(f)
+            raw = json.load(f)
     except (json.JSONDecodeError, OSError):
         return {}
 
+    migrated = {}
+    need_save = False
+    for key, value in raw.items():
+        new_key = _to_relative_path(key) if Path(key).is_absolute() else key
+        if new_key != key:
+            need_save = True
+        migrated[new_key] = value
 
-def _save_manifest(persist_dir: Path, manifest: dict[str, float]) -> None:
+    if need_save:
+        _save_manifest(persist_dir, migrated)
+
+    return migrated
+
+
+def _save_manifest(persist_dir: Path, manifest: dict[str, str]) -> None:
     """保存索引清单。"""
     manifest_path = _get_manifest_path(persist_dir)
     with open(manifest_path, "w", encoding="utf-8") as f:
@@ -74,16 +116,16 @@ def detect_changes(
     for ext in [".md", ".txt"]:
         for note_file in notes_dir.rglob(f"*{ext}"):
             try:
-                current_files[str(note_file)] = os.path.getmtime(note_file)
+                current_files[_to_relative_path(note_file)] = _compute_file_md5(note_file)
             except OSError:
                 continue
 
     changed_files = []
-    for filepath, mtime in current_files.items():
-        if filepath not in manifest or manifest[filepath] != mtime:
-            changed_files.append(Path(filepath))
+    for rel_path, file_hash in current_files.items():
+        if rel_path not in manifest or manifest[rel_path] != file_hash:
+            changed_files.append(Path(_to_absolute_path(rel_path)))
 
-    deleted_paths = [p for p in manifest if p not in current_files]
+    deleted_paths = [_to_absolute_path(p) for p in manifest if p not in current_files]
 
     return changed_files, deleted_paths
 
@@ -192,12 +234,15 @@ def build_index(
     except Exception as e:
         raise RuntimeError(f"索引构建失败: {e}") from e
 
-    manifest = {}
+    if rebuild:
+        manifest = {}
+    else:
+        manifest = _load_manifest(persist_dir)
     for doc in documents:
         filepath = doc.metadata.get("file_path", "")
         if filepath:
             try:
-                manifest[filepath] = os.path.getmtime(filepath)
+                manifest[_to_relative_path(filepath)] = _compute_file_md5(filepath)
             except OSError:
                 pass
     _save_manifest(persist_dir, manifest)
@@ -245,17 +290,11 @@ def incremental_update(notes_dir: Path, persist_dir: Path | None = None) -> Vect
         if changed_docs:
             index = build_index(changed_docs, persist_dir, rebuild=False)
 
-            manifest = _load_manifest(persist_dir)
-            for filepath in deleted_paths:
-                manifest.pop(filepath, None)
-            for doc in changed_docs:
-                fp = doc.metadata.get("file_path", "")
-                if fp:
-                    try:
-                        manifest[fp] = os.path.getmtime(fp)
-                    except OSError:
-                        pass
-            _save_manifest(persist_dir, manifest)
+            if deleted_paths:
+                manifest = _load_manifest(persist_dir)
+                for filepath in deleted_paths:
+                    manifest.pop(_to_relative_path(filepath), None)
+                _save_manifest(persist_dir, manifest)
 
             return index
 
