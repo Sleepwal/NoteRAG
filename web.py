@@ -2,7 +2,7 @@ import gradio as gr
 from config import setup_settings
 from indexer import load_index, build_index, get_index_stats, incremental_update
 from loader import load_notes
-from query import query_stream, generate_question, judge_answer_stream
+from query import generate_question, judge_answer_stream, parse_choice_answer
 from history import save_record, get_stats, format_stats
 
 
@@ -17,42 +17,35 @@ def _ensure_index():
             setup_settings()
             index = load_index()
             if index is None:
-                return None, "未找到索引，请先点击「构建索引」按钮"
+                return None, "未找到索引，请先在「索引管理」中构建索引"
         except Exception as e:
             return None, f"加载索引失败: {e}"
     return index, ""
 
 
-def fn_query(question: str) -> str:
-    """查询笔记内容。"""
-    if not question.strip():
-        return "请输入问题"
+def fn_chat_query(message: str, history: list) -> tuple[list, str]:
+    """聊天式查询笔记内容。"""
+    if not message.strip():
+        return history, ""
     idx, err = _ensure_index()
     if idx is None:
-        return err
+        history.append({"role": "user", "content": message})
+        history.append({"role": "assistant", "content": err})
+        return history, ""
 
-    from query import create_query_engine
-    query_engine = create_query_engine(idx)
-    result_parts = []
-    query_stream(query_engine, question)
-    response = query_engine.query(question)
-    result_parts.append(response.response)
+    from query import create_query_engine, query
+    answer = query(create_query_engine(idx), message)
 
-    source_files = set()
-    if response.source_nodes:
-        for node in response.source_nodes:
-            file_name = node.node.metadata.get("file_name", "未知文件")
-            source_files.add(file_name)
-    if source_files:
-        result_parts.append("\n\n来源:\n" + "\n".join(f"  - {f}" for f in sorted(source_files)))
-    return "\n".join(result_parts)
+    history.append({"role": "user", "content": message})
+    history.append({"role": "assistant", "content": answer})
+    return history, ""
 
 
-def fn_quiz_generate(quiz_type: str) -> tuple[str, str]:
-    """生成一道测试题。"""
+def fn_quiz_generate(quiz_type: str) -> tuple[str, dict, gr.update, str]:
+    """生成一道测试题，返回题目、状态、选项区域更新、评判结果清空。"""
     idx, err = _ensure_index()
     if idx is None:
-        return "", err
+        return "", {}, gr.update(visible=False, choices=[]), ""
 
     q_text, context, q_type, topic = generate_question(idx, quiz_type)
     type_hint = {"fill": "[填空]", "choice": "[选择]", "judge": "[判断]"}.get(q_type, "")
@@ -62,23 +55,71 @@ def fn_quiz_generate(quiz_type: str) -> tuple[str, str]:
         "q_type": q_type,
         "topic": topic,
     }
-    return f"{type_hint} {q_text}", state
+
+    if q_type == "choice":
+        display_text = q_text
+        answer_line_idx = display_text.find("答案")
+        if answer_line_idx != -1:
+            display_text = display_text[:answer_line_idx].rstrip()
+        choice_radio = gr.update(visible=True, choices=["A", "B", "C", "D"], value=None)
+        return f"{type_hint} {display_text}", state, choice_radio, ""
+    else:
+        choice_radio = gr.update(visible=False, choices=[])
+        return f"{type_hint} {q_text}", state, choice_radio, ""
 
 
-def fn_quiz_submit(user_answer: str, state: dict) -> tuple[str, str]:
-    """提交答案并判题。"""
+def fn_quiz_submit_text(user_answer: str, state: dict) -> tuple[str, str, dict]:
+    """提交文本答案并判题，自动生成下一题。"""
     if not state or not user_answer.strip():
-        return "", "请先生成题目并输入回答"
+        return "", "请先生成题目并输入回答", state
 
     idx, err = _ensure_index()
     if idx is None:
-        return "", err
+        return "", err, state
 
     question = state["question"]
     context = state["context"]
     q_type = state["q_type"]
     topic = state["topic"]
 
+    result = _judge(idx, question, user_answer, context, q_type, topic)
+    return "", result, state
+
+
+def fn_quiz_submit_choice(choice: str, state: dict) -> tuple[str, str, dict]:
+    """提交选择题答案并判题。"""
+    if not state or not choice:
+        return "", "请先选择答案", state
+
+    idx, err = _ensure_index()
+    if idx is None:
+        return "", err, state
+
+    question = state["question"]
+    context = state["context"]
+    q_type = state["q_type"]
+    topic = state["topic"]
+
+    correct_letter = parse_choice_answer(question)
+    if correct_letter and choice == correct_letter:
+        result = "正确"
+    elif correct_letter:
+        result = f"错误。正确答案是：{correct_letter}"
+    else:
+        result = judge_answer_stream(idx, question, choice, context)
+
+    save_record(
+        question=question,
+        user_answer=choice,
+        is_correct=result.startswith("正确"),
+        topic=topic,
+        quiz_type=q_type,
+    )
+    return "", result, state
+
+
+def _judge(idx, question, user_answer, context, q_type, topic) -> str:
+    """判题并保存记录。"""
     result = judge_answer_stream(idx, question, user_answer, context)
     is_correct = result.startswith("正确") if isinstance(result, str) else False
     save_record(
@@ -88,7 +129,7 @@ def fn_quiz_submit(user_answer: str, state: dict) -> tuple[str, str]:
         topic=topic,
         quiz_type=q_type,
     )
-    return result, state
+    return result
 
 
 def fn_init(notes_dir: str, rebuild: bool) -> str:
@@ -135,11 +176,9 @@ with gr.Blocks(title="Note RAG - 笔记检索增强系统") as demo:
 
     with gr.Tabs():
         with gr.TabItem("笔记查询"):
-            with gr.Row():
-                query_input = gr.Textbox(label="你的问题", placeholder="输入关于笔记的问题...")
-                query_btn = gr.Button("查询", variant="primary")
-            query_output = gr.Textbox(label="回答", lines=8)
-            query_btn.click(fn_query, inputs=query_input, outputs=query_output)
+            chatbot = gr.Chatbot(height=400)
+            chat_input = gr.Textbox(placeholder="输入关于笔记的问题，按回车发送...", show_label=False)
+            chat_input.submit(fn_chat_query, [chat_input, chatbot], [chatbot, chat_input])
 
         with gr.TabItem("知识测验"):
             quiz_state = gr.State({})
@@ -152,14 +191,32 @@ with gr.Blocks(title="Note RAG - 笔记检索增强系统") as demo:
                 )
                 gen_btn = gr.Button("出题", variant="primary")
 
-            quiz_output = gr.Textbox(label="题目", lines=3)
+            quiz_output = gr.Textbox(label="题目", lines=6)
+            choice_radio = gr.Radio(
+                choices=["A", "B", "C", "D"],
+                label="选择答案",
+                visible=False,
+            )
             with gr.Row():
-                answer_input = gr.Textbox(label="你的回答", placeholder="输入答案...")
+                answer_input = gr.Textbox(label="你的回答", placeholder="输入答案（选择题请点选上方选项）...")
                 submit_btn = gr.Button("提交", variant="primary")
-            judge_output = gr.Textbox(label="评判结果", lines=4)
+            judge_output = gr.Textbox(label="评判结果", lines=3)
 
-            gen_btn.click(fn_quiz_generate, inputs=quiz_type_dd, outputs=[quiz_output, quiz_state])
-            submit_btn.click(fn_quiz_submit, inputs=[answer_input, quiz_state], outputs=[judge_output, quiz_state])
+            gen_btn.click(
+                fn_quiz_generate,
+                inputs=quiz_type_dd,
+                outputs=[quiz_output, quiz_state, choice_radio, judge_output],
+            )
+            submit_btn.click(
+                fn_quiz_submit_text,
+                inputs=[answer_input, quiz_state],
+                outputs=[answer_input, judge_output, quiz_state],
+            )
+            choice_radio.change(
+                fn_quiz_submit_choice,
+                inputs=[choice_radio, quiz_state],
+                outputs=[choice_radio, judge_output, quiz_state],
+            )
 
         with gr.TabItem("索引管理"):
             with gr.Row():
