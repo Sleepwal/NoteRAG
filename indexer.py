@@ -68,11 +68,12 @@ def detect_changes(
 
     manifest = _load_manifest(persist_dir)
     current_files = {}
-    for md_file in notes_dir.rglob("*.md"):
-        try:
-            current_files[str(md_file)] = os.path.getmtime(md_file)
-        except OSError:
-            continue
+    for ext in [".md", ".txt"]:
+        for note_file in notes_dir.rglob(f"*{ext}"):
+            try:
+                current_files[str(note_file)] = os.path.getmtime(note_file)
+            except OSError:
+                continue
 
     changed_files = []
     for filepath, mtime in current_files.items():
