@@ -1,4 +1,6 @@
+import json
 import random
+from pathlib import Path
 from llama_index.core import VectorStoreIndex
 from llama_index.core.query_engine import BaseQueryEngine
 from llama_index.core.prompts import PromptTemplate
@@ -9,11 +11,35 @@ from logger import get_logger
 
 log = get_logger("query")
 
+TOPICS_CACHE_FILE = config.CHROMA_DIR / "topics_cache.json"
+
 
 def create_query_engine(index: VectorStoreIndex) -> BaseQueryEngine:
-    """从向量索引创建查询引擎。"""
-    query_engine = index.as_query_engine(
+    """从向量索引创建查询引擎，使用自定义 QA Prompt 和相似度过滤。"""
+    from llama_index.core import get_response_synthesizer
+    from llama_index.core.postprocessor import SimilarityPostprocessor
+    from llama_index.core.retrievers import VectorIndexRetriever
+
+    retriever = VectorIndexRetriever(
+        index=index,
         similarity_top_k=config.SIMILARITY_TOP_K,
+    )
+
+    node_postprocessors = []
+    if config.SIMILARITY_CUTOFF > 0:
+        node_postprocessors.append(
+            SimilarityPostprocessor(similarity_cutoff=config.SIMILARITY_CUTOFF)
+        )
+
+    response_synthesizer = get_response_synthesizer(
+        text_qa_template=QA_PROMPT,
+    )
+
+    from llama_index.core.query_engine import RetrieverQueryEngine
+    query_engine = RetrieverQueryEngine(
+        retriever=retriever,
+        response_synthesizer=response_synthesizer,
+        node_postprocessors=node_postprocessors,
     )
     return query_engine
 
@@ -104,6 +130,19 @@ def query(query_engine: BaseQueryEngine, question: str) -> str:
     return "\n".join(result_parts)
 
 
+QA_PROMPT = PromptTemplate(
+    "你是一个笔记助手。请仅根据以下笔记内容回答用户的问题。\n"
+    "要求：\n"
+    "1. 只使用笔记中的信息回答，不要编造内容\n"
+    "2. 如果笔记中没有相关信息，明确说明「笔记中未找到相关内容」\n"
+    "3. 回答要简洁准确，引用关键信息\n"
+    "4. 使用中文回答\n\n"
+    "笔记内容：\n{context_str}\n\n"
+    "问题：{query_str}\n\n"
+    "回答："
+)
+
+
 FILL_PROMPT = PromptTemplate(
     "你是一位知识测试老师。根据以下笔记内容，生成一个填空题。\n"
     "要求：\n"
@@ -166,15 +205,57 @@ TOPIC_EXTRACT_PROMPT = PromptTemplate(
 )
 
 
-def extract_topics(index: VectorStoreIndex) -> list[str]:
-    """从索引中自动提取笔记主题。
+def _load_topics_cache() -> list[str] | None:
+    """从缓存文件加载主题列表，不存在或损坏时返回 None。"""
+    if not TOPICS_CACHE_FILE.exists():
+        return None
+    try:
+        with open(TOPICS_CACHE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list) and len(data) > 0:
+            return data
+    except (json.JSONDecodeError, OSError):
+        pass
+    return None
+
+
+def _save_topics_cache(topics: list[str]) -> None:
+    """保存主题列表到缓存文件。"""
+    TOPICS_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(TOPICS_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(topics, f, ensure_ascii=False, indent=2)
+        log.info("主题缓存已保存 (%d 个主题)", len(topics))
+    except OSError as e:
+        log.warning("保存主题缓存失败: %s", e)
+
+
+def invalidate_topics_cache() -> None:
+    """清除主题缓存（索引变更时调用）。"""
+    if TOPICS_CACHE_FILE.exists():
+        try:
+            TOPICS_CACHE_FILE.unlink()
+            log.info("主题缓存已清除")
+        except OSError as e:
+            log.warning("清除主题缓存失败: %s", e)
+
+
+def extract_topics(index: VectorStoreIndex, use_cache: bool = True) -> list[str]:
+    """从索引中自动提取笔记主题，优先使用缓存。
 
     Args:
         index: 向量索引
+        use_cache: 是否使用缓存
 
     Returns:
         主题列表
     """
+    if use_cache:
+        cached = _load_topics_cache()
+        if cached is not None:
+            log.debug("从缓存加载 %d 个主题", len(cached))
+            return cached
+
     from llama_index.core import Settings
 
     query_engine = index.as_query_engine(similarity_top_k=3)
@@ -199,16 +280,18 @@ def extract_topics(index: VectorStoreIndex) -> list[str]:
     if not all_topics:
         all_topics = ["笔记核心内容"]
 
-    return list(dict.fromkeys(all_topics))[:15]
+    topics = list(dict.fromkeys(all_topics))[:15]
+    _save_topics_cache(topics)
+    return topics
 
 
 def _pick_topic(index: VectorStoreIndex) -> str:
-    """选择出题主题，优先选择薄弱主题。"""
+    """选择出题主题，优先选择薄弱主题，使用缓存加速。"""
     weak = get_weak_topics()
     if weak and random.random() < 0.7:
         return random.choice(weak)
 
-    topics = extract_topics(index)
+    topics = extract_topics(index, use_cache=True)
     return random.choice(topics) if topics else "笔记核心内容"
 
 
@@ -247,6 +330,30 @@ def generate_fill_question(index: VectorStoreIndex) -> tuple[str, str, str, str]
         question_text = f"关于{topic}的填空题（生成失败: {e}）"
 
     return question_text, context, "fill", topic
+
+
+def parse_choice_answer(question_text: str) -> str:
+    """从选择题文本中提取正确答案字母。
+
+    题目格式为：
+    题目：xxx
+    A. xxx
+    B. xxx
+    C. xxx
+    D. xxx
+    答案：X
+
+    Args:
+        question_text: 完整的选择题文本（包含答案行）
+
+    Returns:
+        正确答案字母 (A/B/C/D)，解析失败返回空字符串
+    """
+    import re
+    match = re.search(r"答案[：:]\s*([A-Da-d])", question_text)
+    if match:
+        return match.group(1).upper()
+    return ""
 
 
 def generate_choice_question(index: VectorStoreIndex) -> tuple[str, str, str, str]:
