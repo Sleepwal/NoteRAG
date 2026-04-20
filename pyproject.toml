@@ -1,7 +1,18 @@
 [project]
 name = "note-rag"
 version = "0.1.0"
-description = "Add your description here"
+description = "Local note RAG system based on LlamaIndex and Cloudflare Workers AI"
 readme = "README.md"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "llama-index-core>=0.12.0",
+    "llama-index-llms-openai-like>=0.3.0",
+    "llama-index-embeddings-cloudflare-workersai>=0.2.0",
+    "llama-index-vector-stores-chroma>=0.4.0",
+    "chromadb>=0.5.0",
+    "python-dotenv>=1.0.0",
+]
+
+[[tool.uv.index]]
+url = "https://pypi.tuna.tsinghua.edu.cn/simple/"
+default = true

@@ -8,3 +8,16 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Vector storage
+storage/
+chroma_db/
+
+# Environment
+.env
+
+# Notes data
+notes/*.md
+!notes/.gitkeep
+
+.trae/
