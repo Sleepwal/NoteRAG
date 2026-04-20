@@ -1,6 +1,7 @@
 from llama_index.core import VectorStoreIndex
 from llama_index.core.query_engine import BaseQueryEngine
 from llama_index.core.prompts import PromptTemplate
+import openai
 import config
 
 
@@ -19,8 +20,16 @@ def query(query_engine: BaseQueryEngine, question: str) -> str:
 
     try:
         response = query_engine.query(question)
+    except openai.APIConnectionError as e:
+        return f"网络连接失败，无法访问 LLM API: {e}\n请检查网络连接和 API 配置。"
+    except openai.RateLimitError as e:
+        return f"API 请求频率超限: {e}\n请稍后重试，或检查 Cloudflare 账户配额。"
+    except openai.APIStatusError as e:
+        return f"API 返回错误 (状态码 {e.status_code}): {e}\n请检查 API 配置和账户状态。"
+    except ValueError as e:
+        return f"查询解析错误: {e}\n请尝试简化您的问题后重试。"
     except Exception as e:
-        return f"查询出错: {e}\n请检查网络连接和 API 配置。"
+        return f"查询出错: {e}"
 
     if not response or str(response).strip() == "Empty Response":
         return "未在笔记中找到与您问题相关的内容，请尝试换个方式提问。"

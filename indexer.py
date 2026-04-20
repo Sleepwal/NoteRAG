@@ -3,6 +3,7 @@ import chromadb
 from llama_index.core import VectorStoreIndex, StorageContext
 from llama_index.core.node_parser import SentenceSplitter
 from llama_index.vector_stores.chroma import ChromaVectorStore
+import openai
 import config
 
 
@@ -31,11 +32,20 @@ def build_index(documents, persist_dir: Path | None = None) -> VectorStoreIndex:
 
     Returns:
         构建完成的 VectorStoreIndex
+
+    Raises:
+        RuntimeError: 索引构建失败，附带具体原因
     """
     if persist_dir is None:
         persist_dir = config.CHROMA_DIR
 
-    vector_store = _get_vector_store(persist_dir)
+    try:
+        vector_store = _get_vector_store(persist_dir)
+    except chromadb.errors.ChromaError as e:
+        raise RuntimeError(f"ChromaDB 初始化失败: {e}\n请检查持久化目录权限和磁盘空间。") from e
+    except OSError as e:
+        raise RuntimeError(f"无法访问持久化目录 {persist_dir}: {e}") from e
+
     storage_context = StorageContext.from_defaults(vector_store=vector_store)
 
     node_parser = SentenceSplitter(
@@ -44,12 +54,34 @@ def build_index(documents, persist_dir: Path | None = None) -> VectorStoreIndex:
     )
 
     print("正在构建向量索引（首次构建可能需要较长时间）...")
-    index = VectorStoreIndex.from_documents(
-        documents,
-        storage_context=storage_context,
-        node_parser=node_parser,
-        show_progress=True,
-    )
+    try:
+        index = VectorStoreIndex.from_documents(
+            documents,
+            storage_context=storage_context,
+            node_parser=node_parser,
+            show_progress=True,
+        )
+    except openai.APIConnectionError as e:
+        raise RuntimeError(
+            f"网络连接失败，无法访问 Embedding API: {e}\n请检查网络连接和 CF_API_TOKEN 配置。"
+        ) from e
+    except openai.RateLimitError as e:
+        raise RuntimeError(
+            f"API 请求频率超限: {e}\n请稍后重试，或检查 Cloudflare 账户配额。"
+        ) from e
+    except openai.APIStatusError as e:
+        raise RuntimeError(
+            f"API 返回错误 (状态码 {e.status_code}): {e}\n请检查 API 配置和账户状态。"
+        ) from e
+    except MemoryError as e:
+        raise RuntimeError(
+            "内存不足，无法完成索引构建。\n请尝试减少文档数量或缩小 CHUNK_SIZE。"
+        ) from e
+    except chromadb.errors.ChromaError as e:
+        raise RuntimeError(f"ChromaDB 写入失败: {e}\n请检查磁盘空间和持久化目录状态。") from e
+    except Exception as e:
+        raise RuntimeError(f"索引构建失败: {e}") from e
+
     print(f"索引构建完成，已持久化到 {persist_dir}")
     return index
 
