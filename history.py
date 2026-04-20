@@ -8,6 +8,22 @@ log = get_logger("history")
 
 
 HISTORY_FILE = config.BASE_DIR / "quiz_history.json"
+MAX_HISTORY_RECORDS = 1000
+
+
+def _archive_if_needed(history: list[dict]) -> None:
+    """当历史记录超过上限时，将旧记录归档。"""
+    if len(history) <= MAX_HISTORY_RECORDS:
+        return
+    archive_dir = config.BASE_DIR
+    archive_file = archive_dir / f"quiz_history_archive_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+    old_records = history[: len(history) - MAX_HISTORY_RECORDS]
+    try:
+        with open(archive_file, "w", encoding="utf-8") as f:
+            json.dump(old_records, f, ensure_ascii=False, indent=2)
+        log.info("归档 %d 条旧记录到 %s", len(old_records), archive_file.name)
+    except OSError as e:
+        log.warning("归档历史记录失败: %s", e)
 
 
 def _ensure_history_file() -> None:
@@ -59,6 +75,9 @@ def save_record(
         "timestamp": datetime.now().isoformat(),
     }
     history.append(record)
+    _archive_if_needed(history)
+    if len(history) > MAX_HISTORY_RECORDS:
+        history = history[-MAX_HISTORY_RECORDS:]
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(history, f, ensure_ascii=False, indent=2)
     log.debug("保存测验记录: %s -> %s", record["quiz_type"], "正确" if is_correct else "错误")
