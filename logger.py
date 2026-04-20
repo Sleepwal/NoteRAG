@@ -1,4 +1,5 @@
 import logging
+import logging.handlers
 import os
 import re
 import sys
@@ -72,7 +73,9 @@ def get_logger(name: str = "note_rag") -> logging.Logger:
     console_handler.setFormatter(fmt)
     _logger.addHandler(console_handler)
 
-    file_handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
+    file_handler = logging.handlers.RotatingFileHandler(
+        LOG_FILE, encoding="utf-8", maxBytes=5 * 1024 * 1024, backupCount=3,
+    )
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(fmt)
     _logger.addHandler(file_handler)
