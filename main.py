@@ -30,6 +30,9 @@ def init_index(notes_dir: Path, rebuild: bool = False) -> None:
             stats = get_index_stats()
             print(f"增量更新完成，共 {stats['count']} 条记录")
             return
+        stats = get_index_stats()
+        print(f"笔记无变更，索引已是最新（共 {stats['count']} 条记录）")
+        return
 
     try:
         documents = load_notes(notes_dir)
