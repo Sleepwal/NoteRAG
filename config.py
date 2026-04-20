@@ -23,6 +23,13 @@ CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "50"))
 SIMILARITY_TOP_K = int(os.getenv("SIMILARITY_TOP_K", "3"))
 SIMILARITY_CUTOFF = float(os.getenv("SIMILARITY_CUTOFF", "0.5"))
 
+CONTEXT_WINDOW = int(os.getenv("CONTEXT_WINDOW", "8192"))
+MAX_TOKENS = int(os.getenv("MAX_TOKENS", "1024"))
+TEMPERATURE = float(os.getenv("TEMPERATURE", "0.7"))
+
+WEB_HOST = os.getenv("WEB_HOST", "127.0.0.1")
+WEB_PORT = int(os.getenv("WEB_PORT", "7860"))
+
 CF_API_BASE = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1"
 
 
@@ -54,9 +61,9 @@ def setup_settings():
         api_key=CF_API_TOKEN,
         is_chat_model=True,
         is_function_calling_model=False,
-        context_window=8192,
-        max_tokens=1024,
-        temperature=0.7,
+        context_window=CONTEXT_WINDOW,
+        max_tokens=MAX_TOKENS,
+        temperature=TEMPERATURE,
     )
 
     embed_model = CloudflareEmbedding(
