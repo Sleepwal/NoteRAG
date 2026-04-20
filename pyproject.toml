@@ -1,6 +1,6 @@
 [project]
 name = "note-rag"
-version = "0.4.0"
+version = "0.5.0"
 description = "Local note RAG system based on LlamaIndex and Cloudflare Workers AI"
 readme = "README.md"
 requires-python = ">=3.14"
