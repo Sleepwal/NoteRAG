@@ -203,6 +203,13 @@ def build_index(
     _save_manifest(persist_dir, manifest)
 
     log.info("索引构建完成，已持久化到 %s", persist_dir)
+
+    try:
+        from query import invalidate_topics_cache
+        invalidate_topics_cache()
+    except ImportError:
+        pass
+
     return index
 
 
