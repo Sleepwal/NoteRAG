@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 from llama_index.core import Document
 from llama_index.core.readers import SimpleDirectoryReader
@@ -10,8 +11,70 @@ log = get_logger("loader")
 SUPPORTED_EXTS = [".md", ".txt"]
 
 
+def preprocess_content(text: str) -> str:
+    """预处理 Markdown 内容，清洗干扰检索的格式元素。
+
+    - 代码块：保留语言标记，去除行号
+    - 表格：转换为结构化文本描述
+    - 链接：保留文本，去除 URL
+    - 图片：保留 alt 文本，去除路径
+    """
+    text = re.sub(
+        r"!\[([^\]]*)\]\([^\)]+\)",
+        r"[图片: \1]",
+        text,
+    )
+
+    text = re.sub(
+        r"\[([^\]]+)\]\([^\)]+\)",
+        r"\1",
+        text,
+    )
+
+    def _clean_code_block(match):
+        lang = match.group(1) or ""
+        code = match.group(2)
+        lines = code.split("\n")
+        cleaned = []
+        for line in lines:
+            stripped = re.sub(r"^\s*\d+[|│]\s*", "", line)
+            cleaned.append(stripped)
+        return f"```{lang}\n" + "\n".join(cleaned) + "\n```"
+
+    text = re.sub(
+        r"```(\w*)\n(.*?)```",
+        _clean_code_block,
+        text,
+        flags=re.DOTALL,
+    )
+
+    def _table_to_text(match):
+        table = match.group(0)
+        rows = [line.strip() for line in table.split("\n") if line.strip() and not re.match(r"^[\s|:-]+$", line)]
+        if len(rows) < 2:
+            return table
+        headers = [c.strip() for c in rows[0].split("|") if c.strip()]
+        result_parts = ["表格:"]
+        for row in rows[1:]:
+            cells = [c.strip() for c in row.split("|") if c.strip()]
+            if len(cells) == len(headers):
+                pairs = [f"{h}={c}" for h, c in zip(headers, cells)]
+                result_parts.append(", ".join(pairs))
+            else:
+                result_parts.append(" | ".join(cells))
+        return "\n".join(result_parts)
+
+    text = re.sub(
+        r"(\|[^\n]+\|\n)(\|[\s:-]+\|\n)((?:\|[^\n]+\|\n?)+)",
+        _table_to_text,
+        text,
+    )
+
+    return text
+
+
 def _enrich_metadata(documents: list[Document]) -> list[Document]:
-    """为文档列表添加 file_name、file_path、modified_time 元数据。"""
+    """为文档列表添加 file_name、file_path、modified_time 元数据，并预处理内容。"""
     for doc in documents:
         filepath = doc.metadata.get("filename", doc.doc_id)
         if filepath:
@@ -21,6 +84,8 @@ def _enrich_metadata(documents: list[Document]) -> list[Document]:
                 doc.metadata["modified_time"] = os.path.getmtime(filepath)
             except OSError:
                 pass
+        if doc.text:
+            doc.set_content(preprocess_content(doc.text))
     return documents
 
 
