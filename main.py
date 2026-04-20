@@ -12,16 +12,12 @@ if sys.stderr.encoding != "utf-8":
 import config
 from loader import load_notes
 from indexer import build_index, load_index, get_index_stats, incremental_update
-from query import create_query_engine, query, generate_question, judge_answer
+from query import create_query_engine, query, query_stream, generate_question, judge_answer, judge_answer_stream
+from history import save_record, get_stats, format_stats
 
 
 def init_index(notes_dir: Path, rebuild: bool = False) -> None:
-    """扫描笔记目录并构建或更新向量索引。
-
-    Args:
-        notes_dir: 笔记目录路径
-        rebuild: 是否强制全量重建
-    """
+    """扫描笔记目录并构建或更新向量索引。"""
     config.setup_settings()
 
     if not rebuild:
@@ -62,8 +58,8 @@ def query_mode(index) -> None:
         if not question:
             continue
 
-        result = query(query_engine, question)
-        print(f"\n{result}\n")
+        result = query_stream(query_engine, question)
+        print()
 
 
 def quiz_mode(index, quiz_type: str = "mix") -> None:
@@ -82,7 +78,7 @@ def quiz_mode(index, quiz_type: str = "mix") -> None:
 
         print("正在生成题目...")
         try:
-            question_text, context, q_type = generate_question(index, quiz_type)
+            question_text, context, q_type, topic = generate_question(index, quiz_type)
         except Exception as e:
             print(f"出题出错: {e}")
             print("请检查网络连接和 API 配置。\n")
@@ -113,15 +109,22 @@ def quiz_mode(index, quiz_type: str = "mix") -> None:
 
         print("正在评判答案...")
         try:
-            result = judge_answer(index, question_text, user_answer, context)
+            result = judge_answer_stream(index, question_text, user_answer, context)
         except Exception as e:
             print(f"判题出错: {e}\n")
             continue
 
-        print(f"\n评判结果: {result}")
-
-        if result.startswith("正确"):
+        is_correct = result.startswith("正确")
+        if is_correct:
             score += 1
+
+        save_record(
+            question=question_text,
+            user_answer=user_answer,
+            is_correct=is_correct,
+            topic=topic,
+            quiz_type=q_type,
+        )
 
         print(f"当前得分: {score}/{total}\n")
 
@@ -191,12 +194,22 @@ def main():
         default="mix",
         help="测验题型: fill=填空, choice=选择, judge=判断, mix=混合（默认）",
     )
+    parser.add_argument(
+        "--stats",
+        action="store_true",
+        help="查看测验统计信息",
+    )
     args = parser.parse_args()
 
     notes_dir = Path(args.notes_dir) if args.notes_dir else config.NOTES_DIR
 
     if args.init or args.rebuild:
         init_index(notes_dir, rebuild=args.rebuild)
+        return
+
+    if args.stats:
+        stats = get_stats()
+        print(format_stats(stats))
         return
 
     config.setup_settings()
