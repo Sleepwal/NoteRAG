@@ -11,27 +11,65 @@ if sys.stderr.encoding != "utf-8":
 
 import config
 from loader import load_notes
-from indexer import build_index, load_index, get_index_stats
+from indexer import build_index, load_index, get_index_stats, incremental_update
 from query import create_query_engine, query, generate_question, judge_answer
 
 
-def init_index(notes_dir: Path) -> None:
-    """扫描笔记目录并构建向量索引。"""
+def init_index(notes_dir: Path, rebuild: bool = False) -> None:
+    """扫描笔记目录并构建或更新向量索引。
+
+    Args:
+        notes_dir: 笔记目录路径
+        rebuild: 是否强制全量重建
+    """
     config.setup_settings()
+
+    if not rebuild:
+        updated = incremental_update(notes_dir)
+        if updated is not None:
+            stats = get_index_stats()
+            print(f"增量更新完成，共 {stats['count']} 条记录")
+            return
+
     try:
         documents = load_notes(notes_dir)
     except (FileNotFoundError, NotADirectoryError, ValueError) as e:
         print(f"错误: {e}")
         sys.exit(1)
 
-    build_index(documents)
+    build_index(documents, rebuild=rebuild)
     stats = get_index_stats()
     print(f"索引构建完成，共 {stats['count']} 条记录")
 
 
-def quiz_mode(index) -> None:
+def query_mode(index) -> None:
+    """交互式 RAG 查询模式。"""
+    query_engine = create_query_engine(index)
+    print("\n=== 笔记查询 ===")
+    print("输入问题查询笔记内容，输入 quit/exit 退出\n")
+
+    while True:
+        try:
+            question = input("请输入问题: ").strip()
+        except (KeyboardInterrupt, EOFError):
+            print("\n再见！")
+            break
+
+        if question.lower() in ("quit", "exit", "q"):
+            print("再见！")
+            break
+
+        if not question:
+            continue
+
+        result = query(query_engine, question)
+        print(f"\n{result}\n")
+
+
+def quiz_mode(index, quiz_type: str = "mix") -> None:
     """AI 出题、用户作答、AI 判题的交互模式。"""
-    print("\n=== 笔记知识测验 ===")
+    type_labels = {"fill": "填空题", "choice": "选择题", "judge": "判断题", "mix": "混合题型"}
+    print(f"\n=== 笔记知识测验（{type_labels.get(quiz_type, '混合题型')}）===")
     print("AI 将根据笔记内容出题，你来回答，AI 判断对错。")
     print("输入 quit/exit 退出，输入 skip 跳过当前题目\n")
 
@@ -44,13 +82,14 @@ def quiz_mode(index) -> None:
 
         print("正在生成题目...")
         try:
-            question_text, context = generate_question(index)
+            question_text, context, q_type = generate_question(index, quiz_type)
         except Exception as e:
             print(f"出题出错: {e}")
             print("请检查网络连接和 API 配置。\n")
             continue
 
-        print(f"\n题目: {question_text}\n")
+        type_hint = {"fill": "[填空]", "choice": "[选择]", "judge": "[判断]"}.get(q_type, "")
+        print(f"\n{type_hint} {question_text}\n")
 
         try:
             user_answer = input("你的回答: ").strip()
@@ -87,6 +126,33 @@ def quiz_mode(index) -> None:
         print(f"当前得分: {score}/{total}\n")
 
 
+def select_mode(index, quiz_type: str = "mix") -> None:
+    """显示模式选择菜单。"""
+    print("\n=== 笔记 RAG 系统 ===")
+    print("请选择模式:")
+    print("  1. 知识测验 (AI 出题，你回答)")
+    print("  2. 笔记查询 (你提问，AI 回答)")
+
+    while True:
+        try:
+            choice = input("\n请输入选项 (1/2): ").strip()
+        except (KeyboardInterrupt, EOFError):
+            print("\n再见！")
+            return
+
+        if choice == "1":
+            quiz_mode(index, quiz_type)
+            return
+        elif choice == "2":
+            query_mode(index)
+            return
+        elif choice.lower() in ("quit", "exit", "q"):
+            print("再见！")
+            return
+        else:
+            print("无效选项，请输入 1 或 2")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="本地笔记 RAG 系统 - 基于 LlamaIndex 和 Cloudflare Workers AI"
@@ -94,7 +160,12 @@ def main():
     parser.add_argument(
         "--init",
         action="store_true",
-        help="扫描笔记目录并构建/重建向量索引",
+        help="增量更新索引（仅处理变更文件）",
+    )
+    parser.add_argument(
+        "--rebuild",
+        action="store_true",
+        help="强制全量重建索引",
     )
     parser.add_argument(
         "--notes-dir",
@@ -108,12 +179,24 @@ def main():
         default=None,
         help="直接传入查询问题（非交互模式）",
     )
+    parser.add_argument(
+        "--quiz",
+        action="store_true",
+        help="直接进入知识测验模式",
+    )
+    parser.add_argument(
+        "--quiz-type",
+        type=str,
+        choices=["fill", "choice", "judge", "mix"],
+        default="mix",
+        help="测验题型: fill=填空, choice=选择, judge=判断, mix=混合（默认）",
+    )
     args = parser.parse_args()
 
     notes_dir = Path(args.notes_dir) if args.notes_dir else config.NOTES_DIR
 
-    if args.init:
-        init_index(notes_dir)
+    if args.init or args.rebuild:
+        init_index(notes_dir, rebuild=args.rebuild)
         return
 
     config.setup_settings()
@@ -128,8 +211,10 @@ def main():
         query_engine = create_query_engine(index)
         result = query(query_engine, args.query)
         print(result)
+    elif args.quiz:
+        quiz_mode(index, args.quiz_type)
     else:
-        quiz_mode(index)
+        select_mode(index, args.quiz_type)
 
 
 if __name__ == "__main__":

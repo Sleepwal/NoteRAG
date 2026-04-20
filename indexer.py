@@ -1,3 +1,5 @@
+import json
+import os
 from pathlib import Path
 import chromadb
 from llama_index.core import VectorStoreIndex, StorageContext
@@ -23,12 +25,99 @@ def _get_vector_store(persist_dir: Path) -> ChromaVectorStore:
     return ChromaVectorStore(chroma_collection=chroma_collection)
 
 
-def build_index(documents, persist_dir: Path | None = None) -> VectorStoreIndex:
+def _get_manifest_path(persist_dir: Path) -> Path:
+    """获取索引清单文件路径。"""
+    return persist_dir / "manifest.json"
+
+
+def _load_manifest(persist_dir: Path) -> dict[str, float]:
+    """加载索引清单（文件路径 -> 修改时间 映射）。"""
+    manifest_path = _get_manifest_path(persist_dir)
+    if not manifest_path.exists():
+        return {}
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def _save_manifest(persist_dir: Path, manifest: dict[str, float]) -> None:
+    """保存索引清单。"""
+    manifest_path = _get_manifest_path(persist_dir)
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=2)
+
+
+def detect_changes(
+    notes_dir: Path, persist_dir: Path | None = None
+) -> tuple[list[Path], list[str]]:
+    """检测笔记目录中新增/修改/删除的文件。
+
+    Args:
+        notes_dir: 笔记目录
+        persist_dir: 索引持久化目录
+
+    Returns:
+        (changed_files, deleted_paths) 元组
+        - changed_files: 新增或修改的文件路径列表
+        - deleted_paths: 已删除的文件路径列表
+    """
+    if persist_dir is None:
+        persist_dir = config.CHROMA_DIR
+
+    manifest = _load_manifest(persist_dir)
+    current_files = {}
+    for md_file in notes_dir.rglob("*.md"):
+        try:
+            current_files[str(md_file)] = os.path.getmtime(md_file)
+        except OSError:
+            continue
+
+    changed_files = []
+    for filepath, mtime in current_files.items():
+        if filepath not in manifest or manifest[filepath] != mtime:
+            changed_files.append(Path(filepath))
+
+    deleted_paths = [p for p in manifest if p not in current_files]
+
+    return changed_files, deleted_paths
+
+
+def _delete_docs_by_filepaths(
+    persist_dir: Path, filepaths: list[str]
+) -> None:
+    """从 Chroma 中删除指定文件路径对应的文档。"""
+    if not filepaths:
+        return
+
+    chroma_client = _get_chroma_client(persist_dir)
+    try:
+        collection = chroma_client.get_collection("notes_collection")
+    except Exception:
+        return
+
+    for filepath in filepaths:
+        try:
+            results = collection.get(
+                where={"file_path": filepath},
+                include=["metadatas"],
+            )
+            if results and results["ids"]:
+                collection.delete(ids=results["ids"])
+        except Exception:
+            pass
+
+
+def build_index(
+    documents, persist_dir: Path | None = None, rebuild: bool = True
+) -> VectorStoreIndex:
     """从文档列表构建向量索引并持久化到 Chroma。
 
     Args:
         documents: LlamaIndex Document 列表
         persist_dir: Chroma 持久化目录，默认使用 config.CHROMA_DIR
+        rebuild: 是否全量重建（True=清空后重建，False=增量追加）
 
     Returns:
         构建完成的 VectorStoreIndex
@@ -38,6 +127,16 @@ def build_index(documents, persist_dir: Path | None = None) -> VectorStoreIndex:
     """
     if persist_dir is None:
         persist_dir = config.CHROMA_DIR
+
+    if rebuild:
+        try:
+            chroma_client = _get_chroma_client(persist_dir)
+            try:
+                chroma_client.delete_collection("notes_collection")
+            except Exception:
+                pass
+        except (chromadb.errors.ChromaError, OSError) as e:
+            raise RuntimeError(f"清空旧索引失败: {e}") from e
 
     try:
         vector_store = _get_vector_store(persist_dir)
@@ -53,7 +152,8 @@ def build_index(documents, persist_dir: Path | None = None) -> VectorStoreIndex:
         chunk_overlap=config.CHUNK_OVERLAP,
     )
 
-    print("正在构建向量索引（首次构建可能需要较长时间）...")
+    action = "全量重建" if rebuild else "增量更新"
+    print(f"正在构建向量索引（{action}）...")
     try:
         index = VectorStoreIndex.from_documents(
             documents,
@@ -82,8 +182,71 @@ def build_index(documents, persist_dir: Path | None = None) -> VectorStoreIndex:
     except Exception as e:
         raise RuntimeError(f"索引构建失败: {e}") from e
 
+    manifest = {}
+    for doc in documents:
+        filepath = doc.metadata.get("file_path", "")
+        if filepath:
+            try:
+                manifest[filepath] = os.path.getmtime(filepath)
+            except OSError:
+                pass
+    _save_manifest(persist_dir, manifest)
+
     print(f"索引构建完成，已持久化到 {persist_dir}")
     return index
+
+
+def incremental_update(notes_dir: Path, persist_dir: Path | None = None) -> VectorStoreIndex | None:
+    """增量更新索引：仅处理新增/修改/删除的文件。
+
+    Args:
+        notes_dir: 笔记目录
+        persist_dir: 索引持久化目录
+
+    Returns:
+        更新后的 VectorStoreIndex，无变更时返回 None
+    """
+    if persist_dir is None:
+        persist_dir = config.CHROMA_DIR
+
+    changed_files, deleted_paths = detect_changes(notes_dir, persist_dir)
+
+    if not changed_files and not deleted_paths:
+        print("笔记无变更，索引已是最新。")
+        return None
+
+    print(f"检测到变更: {len(changed_files)} 个文件新增/修改, {len(deleted_paths)} 个文件删除")
+
+    if deleted_paths:
+        print(f"正在删除 {len(deleted_paths)} 个已移除文件的索引...")
+        _delete_docs_by_filepaths(persist_dir, deleted_paths)
+
+    if changed_files:
+        from loader import load_notes
+        print(f"正在索引 {len(changed_files)} 个变更文件...")
+        documents = load_notes(notes_dir)
+        changed_docs = [
+            doc for doc in documents
+            if doc.metadata.get("file_path", "") in [str(f) for f in changed_files]
+        ]
+        if changed_docs:
+            index = build_index(changed_docs, persist_dir, rebuild=False)
+
+            manifest = _load_manifest(persist_dir)
+            for filepath in deleted_paths:
+                manifest.pop(filepath, None)
+            for doc in changed_docs:
+                fp = doc.metadata.get("file_path", "")
+                if fp:
+                    try:
+                        manifest[fp] = os.path.getmtime(fp)
+                    except OSError:
+                        pass
+            _save_manifest(persist_dir, manifest)
+
+            return index
+
+    return load_index(persist_dir)
 
 
 def load_index(persist_dir: Path | None = None) -> VectorStoreIndex | None:
