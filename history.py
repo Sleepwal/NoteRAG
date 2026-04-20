@@ -76,8 +76,7 @@ def save_record(
     }
     history.append(record)
     _archive_if_needed(history)
-    if len(history) > MAX_HISTORY_RECORDS:
-        history = history[-MAX_HISTORY_RECORDS:]
+    history = history[-MAX_HISTORY_RECORDS:]
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(history, f, ensure_ascii=False, indent=2)
     log.debug("保存测验记录: %s -> %s", record["quiz_type"], "正确" if is_correct else "错误")
