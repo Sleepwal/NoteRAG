@@ -2,6 +2,9 @@ import json
 from datetime import datetime
 from pathlib import Path
 import config
+from logger import get_logger
+
+log = get_logger("history")
 
 
 HISTORY_FILE = config.BASE_DIR / "quiz_history.json"
@@ -58,6 +61,7 @@ def save_record(
     history.append(record)
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(history, f, ensure_ascii=False, indent=2)
+    log.debug("保存测验记录: %s -> %s", record["quiz_type"], "正确" if is_correct else "错误")
 
 
 def get_stats() -> dict:

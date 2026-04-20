@@ -5,6 +5,9 @@ from llama_index.core.prompts import PromptTemplate
 import openai
 import config
 from history import get_weak_topics
+from logger import get_logger
+
+log = get_logger("query")
 
 
 def create_query_engine(index: VectorStoreIndex) -> BaseQueryEngine:
@@ -66,14 +69,19 @@ def query(query_engine: BaseQueryEngine, question: str) -> str:
     try:
         response = query_engine.query(question)
     except openai.APIConnectionError as e:
+        log.error("网络连接失败: %s", e)
         return f"网络连接失败，无法访问 LLM API: {e}\n请检查网络连接和 API 配置。"
     except openai.RateLimitError as e:
+        log.warning("API 请求频率超限: %s", e)
         return f"API 请求频率超限: {e}\n请稍后重试，或检查 Cloudflare 账户配额。"
     except openai.APIStatusError as e:
+        log.error("API 返回错误 (状态码 %s): %s", e.status_code, e)
         return f"API 返回错误 (状态码 {e.status_code}): {e}\n请检查 API 配置和账户状态。"
     except ValueError as e:
+        log.warning("查询解析错误: %s", e)
         return f"查询解析错误: {e}\n请尝试简化您的问题后重试。"
     except Exception as e:
+        log.error("查询出错: %s", e)
         return f"查询出错: {e}"
 
     if not response or str(response).strip() == "Empty Response":

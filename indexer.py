@@ -7,6 +7,9 @@ from llama_index.core.node_parser import SentenceSplitter
 from llama_index.vector_stores.chroma import ChromaVectorStore
 import openai
 import config
+from logger import get_logger
+
+log = get_logger("indexer")
 
 
 def _get_chroma_client(persist_dir: Path) -> chromadb.PersistentClient:
@@ -96,10 +99,10 @@ def _delete_docs_by_filepaths(
     try:
         collection = chroma_client.get_collection("notes_collection")
     except chromadb.errors.ChromaError as e:
-        print(f"获取 Chroma 集合失败: {e}")
+        log.error("获取 Chroma 集合失败: %s", e)
         return
     except ValueError as e:
-        print(f"集合参数错误: {e}")
+        log.error("集合参数错误: %s", e)
         return
 
     for filepath in filepaths:
@@ -111,9 +114,9 @@ def _delete_docs_by_filepaths(
             if results and results["ids"]:
                 collection.delete(ids=results["ids"])
         except chromadb.errors.ChromaError as e:
-            print(f"删除文档失败 (ChromaDB 错误) [{filepath}]: {e}")
+            log.warning("删除文档失败 (ChromaDB 错误) [%s]: %s", filepath, e)
         except ValueError as e:
-            print(f"删除文档失败 (参数错误) [{filepath}]: {e}")
+            log.warning("删除文档失败 (参数错误) [%s]: %s", filepath, e)
 
 
 def build_index(
@@ -160,7 +163,7 @@ def build_index(
     )
 
     action = "全量重建" if rebuild else "增量更新"
-    print(f"正在构建向量索引（{action}）...")
+    log.info("正在构建向量索引（%s）...", action)
     try:
         index = VectorStoreIndex.from_documents(
             documents,
@@ -199,7 +202,7 @@ def build_index(
                 pass
     _save_manifest(persist_dir, manifest)
 
-    print(f"索引构建完成，已持久化到 {persist_dir}")
+    log.info("索引构建完成，已持久化到 %s", persist_dir)
     return index
 
 
@@ -219,18 +222,18 @@ def incremental_update(notes_dir: Path, persist_dir: Path | None = None) -> Vect
     changed_files, deleted_paths = detect_changes(notes_dir, persist_dir)
 
     if not changed_files and not deleted_paths:
-        print("笔记无变更，索引已是最新。")
+        log.info("笔记无变更，索引已是最新。")
         return None
 
-    print(f"检测到变更: {len(changed_files)} 个文件新增/修改, {len(deleted_paths)} 个文件删除")
+    log.info("检测到变更: %d 个文件新增/修改, %d 个文件删除", len(changed_files), len(deleted_paths))
 
     if deleted_paths:
-        print(f"正在删除 {len(deleted_paths)} 个已移除文件的索引...")
+        log.info("正在删除 %d 个已移除文件的索引...", len(deleted_paths))
         _delete_docs_by_filepaths(persist_dir, deleted_paths)
 
     if changed_files:
         from loader import load_notes_from_files
-        print(f"正在索引 {len(changed_files)} 个变更文件...")
+        log.info("正在索引 %d 个变更文件...", len(changed_files))
         changed_docs = load_notes_from_files(changed_files)
         if changed_docs:
             index = build_index(changed_docs, persist_dir, rebuild=False)
@@ -279,10 +282,10 @@ def load_index(persist_dir: Path | None = None) -> VectorStoreIndex | None:
             vector_store,
             storage_context=storage_context,
         )
-        print(f"已加载现有索引（包含 {collection.count()} 条记录）")
+        log.info("已加载现有索引（包含 %d 条记录）", collection.count())
         return index
     except Exception as e:
-        print(f"加载索引失败: {e}")
+        log.error("加载索引失败: %s", e)
         return None
 
 

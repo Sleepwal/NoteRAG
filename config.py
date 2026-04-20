@@ -1,8 +1,11 @@
 import os
 from pathlib import Path
 from dotenv import load_dotenv
+from logger import get_logger
 
 load_dotenv()
+
+log = get_logger("config")
 
 BASE_DIR = Path(__file__).parent
 
@@ -30,10 +33,9 @@ def validate_config():
     if not CF_ACCOUNT_ID:
         missing.append("CF_ACCOUNT_ID")
     if missing:
-        raise ValueError(
-            f"缺少必要的环境变量: {', '.join(missing)}\n"
-            f"请复制 .env.example 为 .env 并填写对应值"
-        )
+        msg = f"缺少必要的环境变量: {', '.join(missing)}\n请复制 .env.example 为 .env 并填写对应值"
+        log.error(msg)
+        raise ValueError(msg)
 
 
 def setup_settings():
@@ -43,6 +45,7 @@ def setup_settings():
     from llama_index.embeddings.cloudflare_workersai import CloudflareEmbedding
 
     validate_config()
+    log.info("配置验证通过，正在初始化 LLM 和 Embedding 模型...")
 
     llm = OpenAILike(
         model=LLM_MODEL,
@@ -66,4 +69,5 @@ def setup_settings():
     Settings.chunk_size = CHUNK_SIZE
     Settings.chunk_overlap = CHUNK_OVERLAP
 
+    log.info("LLM: %s, Embedding: %s", LLM_MODEL, EMBEDDING_MODEL)
     return Settings
