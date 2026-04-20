@@ -27,3 +27,4 @@ notes/*.md
 !notes/.gitkeep
 
 .trae/
+.vscode/
