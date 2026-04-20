@@ -21,6 +21,7 @@ EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "@cf/baai/bge-small-en-v1.5")
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "512"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "50"))
 SIMILARITY_TOP_K = int(os.getenv("SIMILARITY_TOP_K", "3"))
+SIMILARITY_CUTOFF = float(os.getenv("SIMILARITY_CUTOFF", "0.5"))
 
 CF_API_BASE = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1"
 
