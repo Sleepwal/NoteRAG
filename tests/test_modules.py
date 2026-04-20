@@ -162,3 +162,165 @@ class TestLogger:
         l1 = get_logger("note_rag")
         l2 = get_logger("note_rag")
         assert l1 is l2
+
+    def test_sensitive_data_filter_redacts_api_key(self):
+        from logger import SensitiveDataFilter
+        f = SensitiveDataFilter()
+        import logging
+        record = logging.LogRecord("test", logging.INFO, "", 0, "api_key=sk-1234567890abcdef", (), None)
+        f.filter(record)
+        assert "***REDACTED***" in record.getMessage()
+        assert "sk-1234567890abcdef" not in record.getMessage()
+
+    def test_sensitive_data_filter_redacts_token(self):
+        from logger import SensitiveDataFilter
+        f = SensitiveDataFilter()
+        import logging
+        record = logging.LogRecord("test", logging.INFO, "", 0, "token=abcdef1234567890", (), None)
+        f.filter(record)
+        assert "***REDACTED***" in record.getMessage()
+
+
+class TestIndexer:
+    def test_compute_file_md5(self, tmp_path):
+        from indexer import _compute_file_md5
+        test_file = tmp_path / "test.txt"
+        test_file.write_text("hello world", encoding="utf-8")
+        md5 = _compute_file_md5(test_file)
+        assert len(md5) == 32
+        assert all(c in "0123456789abcdef" for c in md5)
+
+    def test_compute_file_md5_consistency(self, tmp_path):
+        from indexer import _compute_file_md5
+        test_file = tmp_path / "test.txt"
+        test_file.write_text("same content", encoding="utf-8")
+        assert _compute_file_md5(test_file) == _compute_file_md5(test_file)
+
+    def test_compute_file_md5_different_content(self, tmp_path):
+        from indexer import _compute_file_md5
+        f1 = tmp_path / "a.txt"
+        f2 = tmp_path / "b.txt"
+        f1.write_text("content a", encoding="utf-8")
+        f2.write_text("content b", encoding="utf-8")
+        assert _compute_file_md5(f1) != _compute_file_md5(f2)
+
+    def test_to_relative_path(self):
+        from indexer import _to_relative_path
+        with patch("indexer.config") as mock_config:
+            mock_config.BASE_DIR = Path("/project")
+            result = _to_relative_path(Path("/project/notes/test.md"))
+            assert result == "notes/test.md"
+
+    def test_to_absolute_path(self):
+        from indexer import _to_absolute_path
+        with patch("indexer.config") as mock_config:
+            mock_config.BASE_DIR = Path("/project")
+            result = _to_absolute_path("notes/test.md")
+            assert result == str(Path("/project/notes/test.md"))
+
+    def test_load_save_manifest(self, tmp_path):
+        from indexer import _load_manifest, _save_manifest
+        manifest = {"notes/a.md": "abc123", "notes/b.md": "def456"}
+        _save_manifest(tmp_path, manifest)
+        loaded = _load_manifest(tmp_path)
+        assert loaded == manifest
+
+    def test_load_manifest_missing_dir(self, tmp_path):
+        from indexer import _load_manifest
+        result = _load_manifest(tmp_path / "nonexistent")
+        assert result == {}
+
+    def test_detect_changes_new_file(self, tmp_path):
+        from indexer import detect_changes, _save_manifest
+        notes_dir = tmp_path / "notes"
+        notes_dir.mkdir()
+        (notes_dir / "new.md").write_text("# New")
+        persist_dir = tmp_path / "chroma"
+        persist_dir.mkdir()
+        _save_manifest(persist_dir, {})
+        changed, deleted = detect_changes(notes_dir, persist_dir)
+        assert len(changed) == 1
+        assert len(deleted) == 0
+
+    def test_detect_changes_no_change(self, tmp_path):
+        from indexer import detect_changes, _compute_file_md5, _save_manifest
+        notes_dir = tmp_path / "notes"
+        notes_dir.mkdir()
+        md_file = notes_dir / "same.md"
+        md_file.write_text("# Same")
+        persist_dir = tmp_path / "chroma"
+        persist_dir.mkdir()
+        _save_manifest(persist_dir, {str(md_file): _compute_file_md5(md_file)})
+        changed, deleted = detect_changes(notes_dir, persist_dir)
+        assert len(changed) == 0
+        assert len(deleted) == 0
+
+    def test_detect_changes_modified_file(self, tmp_path):
+        from indexer import detect_changes, _save_manifest
+        notes_dir = tmp_path / "notes"
+        notes_dir.mkdir()
+        md_file = notes_dir / "mod.md"
+        md_file.write_text("# Modified")
+        persist_dir = tmp_path / "chroma"
+        persist_dir.mkdir()
+        _save_manifest(persist_dir, {str(md_file): "old_hash"})
+        changed, deleted = detect_changes(notes_dir, persist_dir)
+        assert len(changed) == 1
+
+    def test_detect_changes_deleted_file(self, tmp_path):
+        from indexer import detect_changes, _save_manifest
+        notes_dir = tmp_path / "notes"
+        notes_dir.mkdir()
+        persist_dir = tmp_path / "chroma"
+        persist_dir.mkdir()
+        _save_manifest(persist_dir, {str(notes_dir / "gone.md"): "some_hash"})
+        changed, deleted = detect_changes(notes_dir, persist_dir)
+        assert len(deleted) == 1
+
+
+class TestQuery:
+    def test_parse_choice_answer_standard(self):
+        from query import parse_choice_answer
+        text = "题目：xxx\nA. 选项1\nB. 选项2\nC. 选项3\nD. 选项4\n答案：B"
+        assert parse_choice_answer(text) == "B"
+
+    def test_parse_choice_answer_lowercase(self):
+        from query import parse_choice_answer
+        text = "答案：c"
+        assert parse_choice_answer(text) == "C"
+
+    def test_parse_choice_answer_colon(self):
+        from query import parse_choice_answer
+        text = "答案:C"
+        assert parse_choice_answer(text) == "C"
+
+    def test_parse_choice_answer_no_match(self):
+        from query import parse_choice_answer
+        assert parse_choice_answer("no answer here") == ""
+
+    def test_parse_judge_result_correct(self):
+        from query import parse_judge_result
+        assert parse_judge_result("正确") is True
+        assert parse_judge_result("正确！你的回答完全对") is True
+
+    def test_parse_judge_result_wrong(self):
+        from query import parse_judge_result
+        assert parse_judge_result("错误。正确答案是：xxx") is False
+
+    def test_parse_judge_result_partially_correct(self):
+        from query import parse_judge_result
+        assert parse_judge_result("部分正确。完整答案是：xxx") is False
+
+    def test_parse_judge_result_symbols(self):
+        from query import parse_judge_result
+        assert parse_judge_result("✓ 回答正确") is True
+        assert parse_judge_result("✗ 回答错误") is False
+
+    def test_parse_judge_result_empty(self):
+        from query import parse_judge_result
+        assert parse_judge_result("") is None
+        assert parse_judge_result(None) is None
+
+    def test_parse_judge_result_unrecognizable(self):
+        from query import parse_judge_result
+        assert parse_judge_result("无法判断") is None
