@@ -185,8 +185,8 @@ def build_index(
             chroma_client = _get_chroma_client(persist_dir)
             try:
                 chroma_client.delete_collection("notes_collection")
-            except Exception:
-                pass
+            except Exception as e:
+                log.debug("删除旧集合失败（可能不存在）: %s", e)
         except (chromadb.errors.ChromaError, OSError) as e:
             raise RuntimeError(f"清空旧索引失败: {e}") from e
 
@@ -282,6 +282,10 @@ def incremental_update(notes_dir: Path, persist_dir: Path | None = None) -> Vect
     if deleted_paths:
         log.info("正在删除 %d 个已移除文件的索引...", len(deleted_paths))
         _delete_docs_by_filepaths(persist_dir, deleted_paths)
+        manifest = _load_manifest(persist_dir)
+        for filepath in deleted_paths:
+            manifest.pop(_to_relative_path(filepath), None)
+        _save_manifest(persist_dir, manifest)
 
     if changed_files:
         from loader import load_notes_from_files
@@ -289,13 +293,6 @@ def incremental_update(notes_dir: Path, persist_dir: Path | None = None) -> Vect
         changed_docs = load_notes_from_files(changed_files)
         if changed_docs:
             index = build_index(changed_docs, persist_dir, rebuild=False)
-
-            if deleted_paths:
-                manifest = _load_manifest(persist_dir)
-                for filepath in deleted_paths:
-                    manifest.pop(_to_relative_path(filepath), None)
-                _save_manifest(persist_dir, manifest)
-
             return index
 
     return load_index(persist_dir)
@@ -354,5 +351,6 @@ def get_index_stats(persist_dir: Path | None = None) -> dict:
         chroma_client = _get_chroma_client(persist_dir)
         collection = chroma_client.get_collection("notes_collection")
         return {"exists": True, "count": collection.count()}
-    except Exception:
+    except Exception as e:
+        log.debug("获取索引统计失败: %s", e)
         return {"exists": False, "count": 0}

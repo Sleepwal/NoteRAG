@@ -274,7 +274,8 @@ def extract_topics(index: VectorStoreIndex, use_cache: bool = True) -> list[str]
             result = llm.complete(prompt)
             topics = [t.strip() for t in str(result).strip().split("\n") if t.strip()]
             all_topics.extend(topics)
-        except Exception:
+        except Exception as e:
+            log.warning("提取主题失败: %s", e)
             continue
 
     if not all_topics:
@@ -304,7 +305,8 @@ def _get_context_for_topic(index: VectorStoreIndex, topic: str) -> str:
         if not context or context.strip() == "Empty Response":
             return ""
         return context
-    except Exception:
+    except Exception as e:
+        log.warning("获取主题上下文失败: %s", e)
         return ""
 
 
@@ -354,6 +356,31 @@ def parse_choice_answer(question_text: str) -> str:
     if match:
         return match.group(1).upper()
     return ""
+
+
+def parse_judge_result(result: str) -> bool | None:
+    """解析判题结果字符串，判断用户回答是否正确。
+
+    Args:
+        result: AI 判题返回的文本
+
+    Returns:
+        True=正确, False=错误, None=无法判断
+    """
+    if not result:
+        return None
+    text = result.strip().lower()
+    correct_patterns = ["正确", "✓", "√", "对的", "yes", "true"]
+    wrong_patterns = ["错误", "✗", "×", "不对", "no", "false"]
+    for p in wrong_patterns:
+        if p in text:
+            return False
+    for p in correct_patterns:
+        if p in text:
+            if "部分正确" in text:
+                return False
+            return True
+    return None
 
 
 def generate_choice_question(index: VectorStoreIndex) -> tuple[str, str, str, str]:
