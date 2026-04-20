@@ -3,7 +3,7 @@ name = "note-rag"
 version = "0.6.0"
 description = "Local note RAG system based on LlamaIndex and Cloudflare Workers AI"
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.12"
 dependencies = [
     "llama-index-core>=0.12.0",
     "llama-index-llms-openai-like>=0.3.0",
@@ -14,6 +14,7 @@ dependencies = [
     "llama-index-readers-file>=0.4.0",
     "gradio>=5.0.0",
     "pytest>=8.0.0",
+    "openai>=1.0.0",
 ]
 
 [[tool.uv.index]]
