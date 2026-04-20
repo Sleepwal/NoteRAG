@@ -4,6 +4,7 @@ from llama_index.core.query_engine import BaseQueryEngine
 from llama_index.core.prompts import PromptTemplate
 import openai
 import config
+from history import get_weak_topics
 
 
 def create_query_engine(index: VectorStoreIndex) -> BaseQueryEngine:
@@ -14,8 +15,51 @@ def create_query_engine(index: VectorStoreIndex) -> BaseQueryEngine:
     return query_engine
 
 
+def query_stream(query_engine: BaseQueryEngine, question: str) -> None:
+    """执行 RAG 流式查询，逐步输出回答。"""
+    if not question.strip():
+        print("问题不能为空，请重新输入。")
+        return
+
+    try:
+        streaming_response = query_engine.query(question)
+    except openai.APIConnectionError as e:
+        print(f"网络连接失败，无法访问 LLM API: {e}\n请检查网络连接和 API 配置。")
+        return
+    except openai.RateLimitError as e:
+        print(f"API 请求频率超限: {e}\n请稍后重试，或检查 Cloudflare 账户配额。")
+        return
+    except openai.APIStatusError as e:
+        print(f"API 返回错误 (状态码 {e.status_code}): {e}\n请检查 API 配置和账户状态。")
+        return
+    except ValueError as e:
+        print(f"查询解析错误: {e}\n请尝试简化您的问题后重试。")
+        return
+    except Exception as e:
+        print(f"查询出错: {e}")
+        return
+
+    print("回答:")
+    response_text = ""
+    for text in streaming_response.response_gen:
+        print(text, end="", flush=True)
+        response_text += text
+    print()
+
+    source_files = set()
+    if streaming_response.source_nodes:
+        for node in streaming_response.source_nodes:
+            file_name = node.node.metadata.get("file_name", "未知文件")
+            source_files.add(file_name)
+
+    if source_files:
+        print("\n来源:")
+        for f in sorted(source_files):
+            print(f"  - {f}")
+
+
 def query(query_engine: BaseQueryEngine, question: str) -> str:
-    """执行 RAG 查询并返回格式化结果。"""
+    """执行 RAG 查询并返回格式化结果（非流式）。"""
     if not question.strip():
         return "问题不能为空，请重新输入。"
 
@@ -150,6 +194,16 @@ def extract_topics(index: VectorStoreIndex) -> list[str]:
     return list(dict.fromkeys(all_topics))[:15]
 
 
+def _pick_topic(index: VectorStoreIndex) -> str:
+    """选择出题主题，优先选择薄弱主题。"""
+    weak = get_weak_topics()
+    if weak and random.random() < 0.7:
+        return random.choice(weak)
+
+    topics = extract_topics(index)
+    return random.choice(topics) if topics else "笔记核心内容"
+
+
 def _get_context_for_topic(index: VectorStoreIndex, topic: str) -> str:
     """根据主题从索引中检索上下文。"""
     query_engine = index.as_query_engine(similarity_top_k=2)
@@ -163,19 +217,18 @@ def _get_context_for_topic(index: VectorStoreIndex, topic: str) -> str:
         return ""
 
 
-def generate_fill_question(index: VectorStoreIndex) -> tuple[str, str, str]:
+def generate_fill_question(index: VectorStoreIndex) -> tuple[str, str, str, str]:
     """生成填空题。
 
     Returns:
-        (题目, 参考上下文, 题型标识"fill")
+        (题目, 参考上下文, 题型标识"fill", 主题)
     """
     from llama_index.core import Settings
 
-    topics = extract_topics(index)
-    topic = random.choice(topics)
+    topic = _pick_topic(index)
     context = _get_context_for_topic(index, topic)
     if not context:
-        return "笔记内容不足，无法生成题目", "", "fill"
+        return "笔记内容不足，无法生成题目", "", "fill", topic
 
     llm = Settings.llm
     prompt = FILL_PROMPT.format(context=context)
@@ -185,22 +238,21 @@ def generate_fill_question(index: VectorStoreIndex) -> tuple[str, str, str]:
     except Exception as e:
         question_text = f"关于{topic}的填空题（生成失败: {e}）"
 
-    return question_text, context, "fill"
+    return question_text, context, "fill", topic
 
 
-def generate_choice_question(index: VectorStoreIndex) -> tuple[str, str, str]:
+def generate_choice_question(index: VectorStoreIndex) -> tuple[str, str, str, str]:
     """生成选择题。
 
     Returns:
-        (题目, 参考上下文, 题型标识"choice")
+        (题目, 参考上下文, 题型标识"choice", 主题)
     """
     from llama_index.core import Settings
 
-    topics = extract_topics(index)
-    topic = random.choice(topics)
+    topic = _pick_topic(index)
     context = _get_context_for_topic(index, topic)
     if not context:
-        return "笔记内容不足，无法生成题目", "", "choice"
+        return "笔记内容不足，无法生成题目", "", "choice", topic
 
     llm = Settings.llm
     prompt = CHOICE_PROMPT.format(context=context)
@@ -210,22 +262,21 @@ def generate_choice_question(index: VectorStoreIndex) -> tuple[str, str, str]:
     except Exception as e:
         question_text = f"关于{topic}的选择题（生成失败: {e}）"
 
-    return question_text, context, "choice"
+    return question_text, context, "choice", topic
 
 
-def generate_judge_question(index: VectorStoreIndex) -> tuple[str, str, str]:
+def generate_judge_question(index: VectorStoreIndex) -> tuple[str, str, str, str]:
     """生成判断题。
 
     Returns:
-        (题目, 参考上下文, 题型标识"judge")
+        (题目, 参考上下文, 题型标识"judge", 主题)
     """
     from llama_index.core import Settings
 
-    topics = extract_topics(index)
-    topic = random.choice(topics)
+    topic = _pick_topic(index)
     context = _get_context_for_topic(index, topic)
     if not context:
-        return "笔记内容不足，无法生成题目", "", "judge"
+        return "笔记内容不足，无法生成题目", "", "judge", topic
 
     llm = Settings.llm
     prompt = JUDGE_Q_PROMPT.format(context=context)
@@ -235,7 +286,7 @@ def generate_judge_question(index: VectorStoreIndex) -> tuple[str, str, str]:
     except Exception as e:
         question_text = f"关于{topic}的判断题（生成失败: {e}）"
 
-    return question_text, context, "judge"
+    return question_text, context, "judge", topic
 
 
 QUIZ_GENERATORS = {
@@ -247,7 +298,7 @@ QUIZ_GENERATORS = {
 
 def generate_question(
     index: VectorStoreIndex, quiz_type: str = "mix"
-) -> tuple[str, str, str]:
+) -> tuple[str, str, str, str]:
     """基于笔记内容生成一个测试问题。
 
     Args:
@@ -255,7 +306,7 @@ def generate_question(
         quiz_type: 题型 - "fill"填空题, "choice"选择题, "judge"判断题, "mix"混合
 
     Returns:
-        (问题文本, 参考上下文, 题型标识) 元组
+        (问题文本, 参考上下文, 题型标识, 主题) 元组
     """
     if quiz_type == "mix":
         quiz_type = random.choice(["fill", "choice", "judge"])
@@ -270,7 +321,7 @@ def judge_answer(
     user_answer: str,
     context: str,
 ) -> str:
-    """判断用户回答是否正确。
+    """判断用户回答是否正确（非流式）。
 
     Args:
         index: 向量索引
@@ -298,3 +349,47 @@ def judge_answer(
         return str(response).strip()
     except Exception as e:
         return f"判题出错: {e}\n请检查网络连接和 API 配置。"
+
+
+def judge_answer_stream(
+    index: VectorStoreIndex,
+    question: str,
+    user_answer: str,
+    context: str,
+) -> str:
+    """流式判断用户回答是否正确，逐步输出结果。
+
+    Args:
+        index: 向量索引
+        question: 测试问题
+        user_answer: 用户的回答
+        context: 生成问题时的参考上下文
+
+    Returns:
+        完整的判题结果字符串
+    """
+    from llama_index.core import Settings
+
+    if not user_answer.strip():
+        msg = "你没有输入回答。正确答案请参考笔记内容。"
+        print(msg)
+        return msg
+
+    llm = Settings.llm
+    prompt = JUDGE_PROMPT.format(
+        question=question,
+        context=context,
+        user_answer=user_answer,
+    )
+
+    try:
+        full_text = ""
+        for chunk in llm.stream_complete(prompt):
+            print(chunk.delta, end="", flush=True)
+            full_text += chunk.delta
+        print()
+        return full_text.strip()
+    except Exception as e:
+        msg = f"判题出错: {e}\n请检查网络连接和 API 配置。"
+        print(msg)
+        return msg
