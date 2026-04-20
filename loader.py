@@ -73,13 +73,21 @@ def preprocess_content(text: str) -> str:
     return text
 
 
+def _extract_source_filepath(doc: Document) -> str:
+    """从文档元数据中提取原始文件路径（去除 MarkdownReader 产生的 _part_N 后缀）。"""
+    filepath = doc.metadata.get("filename", doc.doc_id)
+    if filepath:
+        filepath = re.sub(r"_part_\d+$", "", filepath)
+    return str(filepath) if filepath else ""
+
+
 def _enrich_metadata(documents: list[Document]) -> list[Document]:
     """为文档列表添加 file_name、file_path、modified_time 元数据，并预处理内容。"""
     for doc in documents:
-        filepath = doc.metadata.get("filename", doc.doc_id)
+        filepath = _extract_source_filepath(doc)
         if filepath:
             doc.metadata["file_name"] = Path(filepath).name
-            doc.metadata["file_path"] = str(filepath)
+            doc.metadata["file_path"] = filepath
             try:
                 doc.metadata["modified_time"] = os.path.getmtime(filepath)
             except OSError:
