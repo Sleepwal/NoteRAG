@@ -16,6 +16,9 @@ chroma_db/
 # Environment
 .env
 
+# Quiz history
+quiz_history.json
+
 # Notes data
 notes/*.md
 !notes/.gitkeep

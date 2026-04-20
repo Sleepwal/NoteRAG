@@ -1,6 +1,6 @@
 [project]
 name = "note-rag"
-version = "0.1.2"
+version = "0.2.0"
 description = "Local note RAG system based on LlamaIndex and Cloudflare Workers AI"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -11,6 +11,7 @@ dependencies = [
     "llama-index-vector-stores-chroma>=0.4.0",
     "chromadb>=0.5.0",
     "python-dotenv>=1.0.0",
+    "llama-index-readers-file>=0.4.0",
 ]
 
 [[tool.uv.index]]
