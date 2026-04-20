@@ -94,7 +94,11 @@ def _delete_docs_by_filepaths(
     chroma_client = _get_chroma_client(persist_dir)
     try:
         collection = chroma_client.get_collection("notes_collection")
-    except Exception:
+    except chromadb.errors.ChromaError as e:
+        print(f"获取 Chroma 集合失败: {e}")
+        return
+    except ValueError as e:
+        print(f"集合参数错误: {e}")
         return
 
     for filepath in filepaths:
@@ -105,8 +109,10 @@ def _delete_docs_by_filepaths(
             )
             if results and results["ids"]:
                 collection.delete(ids=results["ids"])
-        except Exception:
-            pass
+        except chromadb.errors.ChromaError as e:
+            print(f"删除文档失败 (ChromaDB 错误) [{filepath}]: {e}")
+        except ValueError as e:
+            print(f"删除文档失败 (参数错误) [{filepath}]: {e}")
 
 
 def build_index(
@@ -222,13 +228,9 @@ def incremental_update(notes_dir: Path, persist_dir: Path | None = None) -> Vect
         _delete_docs_by_filepaths(persist_dir, deleted_paths)
 
     if changed_files:
-        from loader import load_notes
+        from loader import load_notes_from_files
         print(f"正在索引 {len(changed_files)} 个变更文件...")
-        documents = load_notes(notes_dir)
-        changed_docs = [
-            doc for doc in documents
-            if doc.metadata.get("file_path", "") in [str(f) for f in changed_files]
-        ]
+        changed_docs = load_notes_from_files(changed_files)
         if changed_docs:
             index = build_index(changed_docs, persist_dir, rebuild=False)
 
