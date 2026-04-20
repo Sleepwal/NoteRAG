@@ -15,7 +15,7 @@ from indexer import build_index, load_index, get_index_stats, incremental_update
 from query import (
     create_query_engine, query, query_stream,
     generate_question, judge_answer, judge_answer_stream,
-    parse_choice_answer,
+    parse_choice_answer, parse_judge_result,
 )
 from history import save_record, get_stats, format_stats
 
@@ -147,7 +147,7 @@ def quiz_mode(index, quiz_type: str = "mix") -> None:
 
         print(f"\n评判结果: {result}")
 
-        is_correct = result.startswith("正确")
+        is_correct = parse_judge_result(result) is True
         if is_correct:
             score += 1
 

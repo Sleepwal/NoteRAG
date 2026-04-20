@@ -1,8 +1,9 @@
 import gradio as gr
+import config
 from config import setup_settings
 from indexer import load_index, build_index, get_index_stats, incremental_update
 from loader import load_notes
-from query import generate_question, judge_answer_stream, parse_choice_answer
+from query import generate_question, judge_answer_stream, parse_choice_answer, parse_judge_result
 from history import save_record, get_stats, format_stats
 
 
@@ -111,7 +112,7 @@ def fn_quiz_submit_choice(choice: str, state: dict) -> tuple[str, str, dict]:
     save_record(
         question=question,
         user_answer=choice,
-        is_correct=result.startswith("正确"),
+        is_correct=parse_judge_result(result) is True,
         topic=topic,
         quiz_type=q_type,
     )
@@ -121,7 +122,7 @@ def fn_quiz_submit_choice(choice: str, state: dict) -> tuple[str, str, dict]:
 def _judge(idx, question, user_answer, context, q_type, topic) -> str:
     """判题并保存记录。"""
     result = judge_answer_stream(idx, question, user_answer, context)
-    is_correct = result.startswith("正确") if isinstance(result, str) else False
+    is_correct = parse_judge_result(result) is True if isinstance(result, str) else False
     save_record(
         question=question,
         user_answer=user_answer,
@@ -233,4 +234,4 @@ with gr.Blocks(title="Note RAG - 笔记检索增强系统") as demo:
 
 
 if __name__ == "__main__":
-    demo.launch(server_name="127.0.0.1", server_port=7860)
+    demo.launch(server_name=config.WEB_HOST, server_port=config.WEB_PORT)
