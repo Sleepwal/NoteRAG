@@ -13,6 +13,33 @@
   - `RetrieverQueryEngine` 组合以上组件
 - **修复版本**: 0.5.0
 
+## Bug #3: _enrich_metadata 中 file_path 包含 MarkdownReader 分片后缀
+
+- **文件**: `loader.py:79`
+- **错误信息**: 无显式报错，但导致 `build_index` 中 manifest 写入时 `_compute_file_md5(filepath)` 因路径不存在而 OSError，manifest 始终为空
+- **触发场景**: 全量重建或增量更新后，manifest.json 为 `{}`，导致下次增量更新时所有文件被误判为"已变更"
+- **根因**: `_enrich_metadata` 使用 `doc.metadata.get("filename", doc.doc_id)` 获取文件路径，但 MarkdownReader 产生的 `filename` 带有 `_part_N` 后缀（如 `notes\docker_notes.md_part_0`），不是有效的文件系统路径
+- **修复**: 新增 `_extract_source_filepath()` 函数，使用 `re.sub(r"_part_\d+$", "", filepath)` 去除分片后缀，提取原始文件路径
+- **修复版本**: 0.5.0
+
+## Bug #4: build_index 增量模式下覆盖整个 manifest
+
+- **文件**: `indexer.py:205-213`
+- **错误信息**: 无显式报错，但增量更新后 manifest 仅包含当前变更文件的记录，丢失了之前已索引文件的记录
+- **触发场景**: 增量更新一个文件后，manifest 中只剩该文件的 MD5，其余文件记录丢失，导致下次增量更新时所有未记录文件被误判为"新增"
+- **根因**: `build_index` 在非 rebuild 模式下仍用 `manifest = {}` 初始化，覆盖了已有 manifest 中未变更文件的记录
+- **修复**: 非 rebuild 模式下先 `_load_manifest(persist_dir)` 加载已有 manifest，再合并新文件的 MD5
+- **修复版本**: 0.5.0
+
+## Bug #5: init_index 增量无变更时未返回，继续执行全量构建
+
+- **文件**: `main.py:27-32`
+- **错误信息**: 无显式报错，但 `--init` 在无变更时仍执行全量加载和构建，浪费 API 调用和时间
+- **触发场景**: 运行 `python main.py --init`，日志显示"笔记无变更，索引已是最新"后仍继续加载笔记和构建索引
+- **根因**: `init_index()` 中 `incremental_update()` 返回 `None`（无变更）时，代码没有 `return`，继续执行了后面的全量构建逻辑
+- **修复**: 在 `incremental_update` 返回 `None` 后添加 `return`，输出"笔记无变更"提示
+- **修复版本**: 0.5.0
+
 ## Bug #2: Gradio Chatbot 数据格式不兼容
 
 - **文件**: `web.py:26-50`
