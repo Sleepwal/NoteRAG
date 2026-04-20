@@ -12,7 +12,11 @@ if sys.stderr.encoding != "utf-8":
 import config
 from loader import load_notes
 from indexer import build_index, load_index, get_index_stats, incremental_update
-from query import create_query_engine, query, query_stream, generate_question, judge_answer, judge_answer_stream
+from query import (
+    create_query_engine, query, query_stream,
+    generate_question, judge_answer, judge_answer_stream,
+    parse_choice_answer,
+)
 from history import save_record, get_stats, format_stats
 
 
@@ -85,10 +89,20 @@ def quiz_mode(index, quiz_type: str = "mix") -> None:
             continue
 
         type_hint = {"fill": "[填空]", "choice": "[选择]", "judge": "[判断]"}.get(q_type, "")
-        print(f"\n{type_hint} {question_text}\n")
+
+        if q_type == "choice":
+            display_text = question_text
+            answer_line_idx = display_text.find("答案")
+            if answer_line_idx != -1:
+                display_text = display_text[:answer_line_idx].rstrip()
+            print(f"\n{type_hint} {display_text}\n")
+            prompt_text = "请输入选项 (A/B/C/D): "
+        else:
+            print(f"\n{type_hint} {question_text}\n")
+            prompt_text = "你的回答: "
 
         try:
-            user_answer = input("你的回答: ").strip()
+            user_answer = input(prompt_text).strip()
         except (KeyboardInterrupt, EOFError):
             print("\n再见！")
             break
@@ -107,12 +121,28 @@ def quiz_mode(index, quiz_type: str = "mix") -> None:
             total -= 1
             continue
 
-        print("正在评判答案...")
-        try:
-            result = judge_answer_stream(index, question_text, user_answer, context)
-        except Exception as e:
-            print(f"判题出错: {e}\n")
-            continue
+        if q_type == "choice":
+            correct_letter = parse_choice_answer(question_text)
+            if correct_letter:
+                user_letter = user_answer.upper()
+                if len(user_letter) == 1 and user_letter in "ABCD":
+                    if user_letter == correct_letter:
+                        result = "正确"
+                    else:
+                        result = f"错误。正确答案是：{correct_letter}"
+                else:
+                    result = judge_answer_stream(index, question_text, user_answer, context)
+            else:
+                result = judge_answer_stream(index, question_text, user_answer, context)
+        else:
+            print("正在评判答案...")
+            try:
+                result = judge_answer_stream(index, question_text, user_answer, context)
+            except Exception as e:
+                print(f"判题出错: {e}\n")
+                continue
+
+        print(f"\n评判结果: {result}")
 
         is_correct = result.startswith("正确")
         if is_correct:
