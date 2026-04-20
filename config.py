@@ -1,0 +1,69 @@
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+load_dotenv()
+
+BASE_DIR = Path(__file__).parent
+
+CF_API_TOKEN = os.getenv("CF_API_TOKEN", "")
+CF_ACCOUNT_ID = os.getenv("CF_ACCOUNT_ID", "")
+
+NOTES_DIR = Path(os.getenv("NOTES_DIR", str(BASE_DIR / "notes")))
+CHROMA_DIR = Path(os.getenv("CHROMA_DIR", str(BASE_DIR / "chroma_db")))
+
+LLM_MODEL = os.getenv("LLM_MODEL", "@cf/meta/llama-3-8b-instruct")
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "@cf/baai/bge-small-en-v1.5")
+
+CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "512"))
+CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "50"))
+SIMILARITY_TOP_K = int(os.getenv("SIMILARITY_TOP_K", "3"))
+
+CF_API_BASE = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1"
+
+
+def validate_config():
+    """验证必要的配置项是否存在，缺少时抛出 ValueError。"""
+    missing = []
+    if not CF_API_TOKEN:
+        missing.append("CF_API_TOKEN")
+    if not CF_ACCOUNT_ID:
+        missing.append("CF_ACCOUNT_ID")
+    if missing:
+        raise ValueError(
+            f"缺少必要的环境变量: {', '.join(missing)}\n"
+            f"请复制 .env.example 为 .env 并填写对应值"
+        )
+
+
+def setup_settings():
+    """配置 LlamaIndex 全局 Settings，包括 LLM 和 Embedding 模型。"""
+    from llama_index.core import Settings
+    from llama_index.llms.openai_like import OpenAILike
+    from llama_index.embeddings.cloudflare_workersai import CloudflareEmbedding
+
+    validate_config()
+
+    llm = OpenAILike(
+        model=LLM_MODEL,
+        api_base=CF_API_BASE,
+        api_key=CF_API_TOKEN,
+        is_chat_model=True,
+        is_function_calling_model=False,
+        context_window=8192,
+        max_tokens=1024,
+        temperature=0.7,
+    )
+
+    embed_model = CloudflareEmbedding(
+        account_id=CF_ACCOUNT_ID,
+        auth_token=CF_API_TOKEN,
+        model=EMBEDDING_MODEL,
+    )
+
+    Settings.llm = llm
+    Settings.embed_model = embed_model
+    Settings.chunk_size = CHUNK_SIZE
+    Settings.chunk_overlap = CHUNK_OVERLAP
+
+    return Settings
