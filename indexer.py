@@ -34,6 +34,41 @@ def _get_manifest_path(persist_dir: Path) -> Path:
     return persist_dir / "manifest.json"
 
 
+def _get_meta_path(persist_dir: Path) -> Path:
+    """获取索引元数据文件路径。"""
+    return persist_dir / "index_meta.json"
+
+
+def _save_index_meta(persist_dir: Path) -> None:
+    """保存索引元数据（Embedding 模型名等）。"""
+    meta_path = _get_meta_path(persist_dir)
+    meta = {"embedding_model": config.EMBEDDING_MODEL}
+    try:
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
+    except OSError as e:
+        log.debug("保存索引元数据失败: %s", e)
+
+
+def check_embedding_changed(persist_dir: Path | None = None) -> bool:
+    """检查 Embedding 模型是否与索引构建时不同。
+
+    Returns:
+        True 表示模型已变更，需要重建索引
+    """
+    if persist_dir is None:
+        persist_dir = config.CHROMA_DIR
+    meta_path = _get_meta_path(persist_dir)
+    if not meta_path.exists():
+        return False
+    try:
+        with open(meta_path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        return meta.get("embedding_model") != config.EMBEDDING_MODEL
+    except (json.JSONDecodeError, OSError):
+        return False
+
+
 def _compute_file_md5(filepath: str | Path) -> str:
     """计算文件的 MD5 哈希值。"""
     md5 = hashlib.md5()
@@ -113,7 +148,7 @@ def detect_changes(
 
     manifest = _load_manifest(persist_dir)
     current_files = {}
-    for ext in [".md", ".txt"]:
+    for ext in [".md", ".txt", ".pdf"]:
         for note_file in notes_dir.rglob(f"*{ext}"):
             try:
                 current_files[_to_relative_path(note_file)] = _compute_file_md5(note_file)
@@ -248,6 +283,7 @@ def build_index(
     _save_manifest(persist_dir, manifest)
 
     log.info("索引构建完成，已持久化到 %s", persist_dir)
+    _save_index_meta(persist_dir)
 
     try:
         from query import invalidate_topics_cache
@@ -312,6 +348,12 @@ def load_index(persist_dir: Path | None = None) -> VectorStoreIndex | None:
 
     if not persist_dir.exists():
         return None
+
+    if check_embedding_changed(persist_dir):
+        log.warning(
+            "Embedding 模型已变更（索引: 旧模型 → 当前: %s），建议运行 --rebuild 重建索引",
+            config.EMBEDDING_MODEL,
+        )
 
     try:
         vector_store = _get_vector_store(persist_dir)

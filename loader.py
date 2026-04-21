@@ -3,12 +3,12 @@ import re
 from pathlib import Path
 from llama_index.core import Document
 from llama_index.core.readers import SimpleDirectoryReader
-from llama_index.readers.file import MarkdownReader
+from llama_index.readers.file import MarkdownReader, PDFReader
 from logger import get_logger
 
 log = get_logger("loader")
 
-SUPPORTED_EXTS = [".md", ".txt"]
+SUPPORTED_EXTS = [".md", ".txt", ".pdf"]
 
 
 def preprocess_content(text: str) -> str:
@@ -92,7 +92,7 @@ def _enrich_metadata(documents: list[Document]) -> list[Document]:
                 doc.metadata["modified_time"] = os.path.getmtime(filepath)
             except OSError:
                 pass
-        if doc.text:
+        if doc.text and not filepath.lower().endswith(".pdf"):
             doc.set_content(preprocess_content(doc.text))
     return documents
 
@@ -118,7 +118,8 @@ def load_notes(notes_dir: str | Path) -> list[Document]:
 
     md_files = [f for f in all_files if f.suffix == ".md"]
     txt_files = [f for f in all_files if f.suffix == ".txt"]
-    log.info("发现 %d 个 Markdown 文件, %d 个文本文件，正在加载...", len(md_files), len(txt_files))
+    pdf_files = [f for f in all_files if f.suffix == ".pdf"]
+    log.info("发现 %d 个 Markdown 文件, %d 个文本文件, %d 个 PDF 文件，正在加载...", len(md_files), len(txt_files), len(pdf_files))
 
     documents = []
 
@@ -136,6 +137,14 @@ def load_notes(notes_dir: str | Path) -> list[Document]:
             filename_as_id=True,
         )
         documents.extend(txt_reader.load_data())
+
+    if pdf_files:
+        pdf_reader = SimpleDirectoryReader(
+            input_files=[str(f) for f in pdf_files],
+            filename_as_id=True,
+            file_extractor={".pdf": PDFReader()},
+        )
+        documents.extend(pdf_reader.load_data())
 
     documents = _enrich_metadata(documents)
     log.info("成功加载 %d 个文档", len(documents))
@@ -153,7 +162,8 @@ def load_notes_from_files(file_paths: list[Path]) -> list[Document]:
 
     md_files = [f for f in valid_files if f.suffix == ".md"]
     txt_files = [f for f in valid_files if f.suffix == ".txt"]
-    log.info("正在加载 %d 个 Markdown + %d 个文本文件...", len(md_files), len(txt_files))
+    pdf_files = [f for f in valid_files if f.suffix == ".pdf"]
+    log.info("正在加载 %d 个 Markdown + %d 个文本 + %d 个 PDF 文件...", len(md_files), len(txt_files), len(pdf_files))
 
     documents = []
 
@@ -171,6 +181,14 @@ def load_notes_from_files(file_paths: list[Path]) -> list[Document]:
             filename_as_id=True,
         )
         documents.extend(txt_reader.load_data())
+
+    if pdf_files:
+        pdf_reader = SimpleDirectoryReader(
+            input_files=[str(f) for f in pdf_files],
+            filename_as_id=True,
+            file_extractor={".pdf": PDFReader()},
+        )
+        documents.extend(pdf_reader.load_data())
 
     documents = _enrich_metadata(documents)
     log.info("成功加载 %d 个文档", len(documents))
