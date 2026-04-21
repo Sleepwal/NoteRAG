@@ -13,6 +13,18 @@
   - `RetrieverQueryEngine` 组合以上组件
 - **修复版本**: 0.5.0
 
+## Bug #6: Web UI 布局左侧空白，内容宽度不足
+
+- **文件**: `web.py:327-335`
+- **错误信息**: 无显式报错，但 Web UI 页面左侧出现大片空白，内容区域未占满全宽
+- **触发场景**: 启动 Web UI 后，所有标签页内容均偏右，左侧留白
+- **根因**: 自定义 CSS 中 `.contain { max-width: 1200px; margin: auto; }` 与 Gradio 内置的主容器类名 `contain` 冲突。Gradio 的 `<main class="contain svelte-zxu34v">` 被该规则命中，导致内容被限制在 1200px 宽度并居中显示
+- **修复**:
+  - 移除冲突的 `.contain` 规则
+  - 改用 `main.contain { max-width: 100% !important; padding: 0 24px !important; }` 精确覆盖 Gradio 主容器宽度
+  - `theme` 和 `css` 参数从 `Blocks()` 构造器移至 `launch()` 方法（Gradio 6.0 要求）
+- **修复版本**: 0.8.0
+
 ## Bug #3: _enrich_metadata 中 file_path 包含 MarkdownReader 分片后缀
 
 - **文件**: `loader.py:79`
