@@ -13,6 +13,15 @@
   - `RetrieverQueryEngine` 组合以上组件
 - **修复版本**: 0.5.0
 
+## Bug #7: 多轮对话 generator already executing 错误
+
+- **文件**: `web.py:60-67`
+- **错误信息**: `查询出错: generator already executing`
+- **触发场景**: Web UI 笔记查询界面发送问题后，聊天返回错误信息
+- **根因**: `CondenseQuestionChatEngine.stream_chat()` 内部启动后台线程（`write_response_to_history`）消费 `chat_stream` 生成器，同时 `fn_chat_query` 的 `for chat_resp in response.chat_stream` 循环也在消费同一个生成器，Python 生成器不支持并发迭代，导致 `ValueError: generator already executing`
+- **修复**: 改用 `chat()` 非流式方法获取完整响应，再以 8 字符分块模拟流式输出给 Gradio，避免生成器并发冲突
+- **修复版本**: 0.9.0
+
 ## Bug #6: Web UI 布局左侧空白，内容宽度不足
 
 - **文件**: `web.py:327-335`

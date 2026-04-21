@@ -58,13 +58,8 @@ def fn_chat_query(message: str, history: list):
     yield history, ""
 
     try:
-        response = ce.stream_chat(message)
-        answer_text = ""
-        for chat_resp in response.chat_stream:
-            token = chat_resp.delta or ""
-            answer_text += token
-            history[-1] = {"role": "assistant", "content": answer_text}
-            yield history, ""
+        response = ce.chat(message)
+        answer_text = str(response.response) if response.response else ""
 
         source_files = set()
         if response.source_nodes:
@@ -74,7 +69,10 @@ def fn_chat_query(message: str, history: list):
         if source_files:
             source_text = "\n\n来源:\n" + "\n".join(f"  - {f}" for f in sorted(source_files))
             answer_text += source_text
-            history[-1] = {"role": "assistant", "content": answer_text}
+
+        chunk_size = 8
+        for i in range(0, len(answer_text), chunk_size):
+            history[-1] = {"role": "assistant", "content": answer_text[: i + chunk_size]}
             yield history, ""
     except Exception as e:
         history[-1] = {"role": "assistant", "content": f"查询出错: {e}"}
