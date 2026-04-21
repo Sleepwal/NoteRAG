@@ -324,3 +324,72 @@ class TestQuery:
     def test_parse_judge_result_unrecognizable(self):
         from query import parse_judge_result
         assert parse_judge_result("无法判断") is None
+
+
+class TestQuestionDedup:
+    def test_is_duplicate_exact_match(self):
+        from query import _is_duplicate_question, _recent_questions
+        _recent_questions.clear()
+        _recent_questions.append("什么是Python？")
+        assert _is_duplicate_question("什么是Python？") is True
+
+    def test_is_duplicate_case_insensitive(self):
+        from query import _is_duplicate_question, _recent_questions
+        _recent_questions.clear()
+        _recent_questions.append("What is Python?")
+        assert _is_duplicate_question("what is python?") is True
+
+    def test_is_duplicate_substring(self):
+        from query import _is_duplicate_question, _recent_questions
+        _recent_questions.clear()
+        _recent_questions.append("请解释什么是Docker容器以及它的主要用途")
+        assert _is_duplicate_question("请解释什么是Docker容器") is True
+
+    def test_is_not_duplicate_different(self):
+        from query import _is_duplicate_question, _recent_questions
+        _recent_questions.clear()
+        _recent_questions.append("什么是Python？")
+        assert _is_duplicate_question("什么是Docker？") is False
+
+    def test_add_recent_question_eviction(self):
+        from query import _add_recent_question, _recent_questions, MAX_RECENT_QUESTIONS
+        _recent_questions.clear()
+        for i in range(MAX_RECENT_QUESTIONS + 5):
+            _add_recent_question(f"题目 {i}")
+        assert len(_recent_questions) == MAX_RECENT_QUESTIONS
+        assert _recent_questions[0] == "题目 5"
+
+
+class TestReviewSchedule:
+    def test_calculate_next_review_wrong(self):
+        from history import _calculate_next_review
+        result = _calculate_next_review(False, 0)
+        assert result is not None
+
+    def test_calculate_next_review_correct_intervals(self):
+        from history import _calculate_next_review, REVIEW_INTERVALS
+        from datetime import datetime, timedelta
+        result = _calculate_next_review(True, 0)
+        next_time = datetime.fromisoformat(result)
+        expected = datetime.now() + timedelta(days=REVIEW_INTERVALS[0])
+        assert abs((next_time - expected).total_seconds()) < 5
+
+    def test_update_review_schedule(self, tmp_path):
+        from history import save_record, update_review_schedule, load_history, HISTORY_FILE
+        with patch("history.HISTORY_FILE", tmp_path / "review.json"):
+            save_record("Review Q", "A", False, "Topic", "fill")
+            update_review_schedule("Review Q", True)
+            history = load_history()
+            assert history[0].get("review_count") == 1
+            assert "next_review" in history[0]
+
+    def test_get_due_reviews_empty(self, tmp_path):
+        from history import get_due_reviews, HISTORY_FILE
+        with patch("history.HISTORY_FILE", tmp_path / "due_empty.json"):
+            due = get_due_reviews()
+            assert due == []
+
+    def test_format_due_reviews_empty(self):
+        from history import format_due_reviews
+        result = format_due_reviews([])
+        assert "暂无" in result
