@@ -12,6 +12,29 @@ from logger import get_logger
 log = get_logger("query")
 
 TOPICS_CACHE_FILE = config.CHROMA_DIR / "topics_cache.json"
+MAX_DEDUP_RETRIES = 2
+MAX_RECENT_QUESTIONS = 20
+_recent_questions: list[str] = []
+
+
+def _is_duplicate_question(question_text: str) -> bool:
+    """检查题目是否与最近生成的题目重复。"""
+    question_lower = question_text.lower().strip()
+    for recent in _recent_questions:
+        recent_lower = recent.lower().strip()
+        if question_lower == recent_lower:
+            return True
+        shorter = min(len(question_lower), len(recent_lower))
+        if shorter > 10 and (question_lower in recent_lower or recent_lower in question_lower):
+            return True
+    return False
+
+
+def _add_recent_question(question_text: str) -> None:
+    """将题目添加到最近题目缓存。"""
+    _recent_questions.append(question_text)
+    if len(_recent_questions) > MAX_RECENT_QUESTIONS:
+        _recent_questions.pop(0)
 
 
 def create_query_engine(index: VectorStoreIndex) -> BaseQueryEngine:
@@ -42,6 +65,29 @@ def create_query_engine(index: VectorStoreIndex) -> BaseQueryEngine:
         node_postprocessors=node_postprocessors,
     )
     return query_engine
+
+
+def create_conversation_chain(index: VectorStoreIndex):
+    """创建多轮对话引擎，支持上下文记忆和追问。
+
+    Args:
+        index: 向量索引
+
+    Returns:
+        CondenseQuestionChatEngine 实例
+    """
+    from llama_index.core.chat_engine import CondenseQuestionChatEngine
+    from llama_index.core.memory import Memory
+
+    query_engine = create_query_engine(index)
+    chat_engine = CondenseQuestionChatEngine.from_defaults(
+        query_engine=query_engine,
+        memory=Memory.from_defaults(
+            token_limit=config.CONTEXT_WINDOW - 256,
+        ),
+        verbose=False,
+    )
+    return chat_engine
 
 
 def query_stream(query_engine: BaseQueryEngine, question: str) -> None:
@@ -130,7 +176,33 @@ def query(query_engine: BaseQueryEngine, question: str) -> str:
     return "\n".join(result_parts)
 
 
-QA_PROMPT = PromptTemplate(
+def _load_custom_prompt(name: str, default_template: str) -> PromptTemplate:
+    """从 prompts 目录加载自定义 Prompt 模板，不存在则使用默认模板。
+
+    Args:
+        name: 模板文件名（如 'qa.yaml'）
+        default_template: 默认模板字符串
+
+    Returns:
+        PromptTemplate 实例
+    """
+    prompt_file = config.PROMPTS_DIR / name
+    if prompt_file.exists():
+        try:
+            import yaml
+            with open(prompt_file, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f)
+            if isinstance(data, dict) and "template" in data:
+                log.info("从 %s 加载自定义 Prompt: %s", prompt_file, name)
+                return PromptTemplate(data["template"])
+            elif isinstance(data, str):
+                return PromptTemplate(data)
+        except Exception as e:
+            log.warning("加载自定义 Prompt 失败 (%s): %s，使用默认模板", name, e)
+    return PromptTemplate(default_template)
+
+
+_DEFAULT_QA = (
     "你是一个笔记助手。请仅根据以下笔记内容回答用户的问题。\n"
     "要求：\n"
     "1. 只使用笔记中的信息回答，不要编造内容\n"
@@ -142,8 +214,7 @@ QA_PROMPT = PromptTemplate(
     "回答："
 )
 
-
-FILL_PROMPT = PromptTemplate(
+_DEFAULT_FILL = (
     "你是一位知识测试老师。根据以下笔记内容，生成一个填空题。\n"
     "要求：\n"
     "1. 题目中用 ___ 表示需要填写的部分\n"
@@ -154,7 +225,7 @@ FILL_PROMPT = PromptTemplate(
     "请生成一个填空题："
 )
 
-CHOICE_PROMPT = PromptTemplate(
+_DEFAULT_CHOICE = (
     "你是一位知识测试老师。根据以下笔记内容，生成一道选择题。\n"
     "要求：\n"
     "1. 题目必须基于笔记中的具体知识点\n"
@@ -172,7 +243,7 @@ CHOICE_PROMPT = PromptTemplate(
     "请生成一道选择题："
 )
 
-JUDGE_Q_PROMPT = PromptTemplate(
+_DEFAULT_JUDGE_Q = (
     "你是一位知识测试老师。根据以下笔记内容，生成一道判断题。\n"
     "要求：\n"
     "1. 陈述一个基于笔记内容的论断，让答题者判断对错\n"
@@ -183,7 +254,7 @@ JUDGE_Q_PROMPT = PromptTemplate(
     "请生成一道判断题："
 )
 
-JUDGE_PROMPT = PromptTemplate(
+_DEFAULT_JUDGE = (
     "你是一位知识测试老师。请根据笔记内容和标准答案，判断用户的回答是否正确。\n\n"
     "问题：{question}\n\n"
     "笔记中的参考内容：\n{context}\n\n"
@@ -193,6 +264,12 @@ JUDGE_PROMPT = PromptTemplate(
     "- 如果错误，回复：错误。正确答案是：<给出正确答案>\n"
     "- 如果部分正确，回复：部分正确。完整答案是：<给出完整答案>"
 )
+
+QA_PROMPT = _load_custom_prompt("qa.yaml", _DEFAULT_QA)
+FILL_PROMPT = _load_custom_prompt("fill.yaml", _DEFAULT_FILL)
+CHOICE_PROMPT = _load_custom_prompt("choice.yaml", _DEFAULT_CHOICE)
+JUDGE_Q_PROMPT = _load_custom_prompt("judge_q.yaml", _DEFAULT_JUDGE_Q)
+JUDGE_PROMPT = _load_custom_prompt("judge.yaml", _DEFAULT_JUDGE)
 
 TOPIC_EXTRACT_PROMPT = PromptTemplate(
     "请从以下笔记内容中提取 3-5 个核心知识点或主题关键词。\n"
@@ -238,6 +315,18 @@ def invalidate_topics_cache() -> None:
             log.info("主题缓存已清除")
         except OSError as e:
             log.warning("清除主题缓存失败: %s", e)
+
+
+def get_available_topics(index: VectorStoreIndex) -> list[str]:
+    """获取可用的出题主题列表。
+
+    Args:
+        index: 向量索引
+
+    Returns:
+        主题字符串列表
+    """
+    return extract_topics(index)
 
 
 def extract_topics(index: VectorStoreIndex, use_cache: bool = True) -> list[str]:
@@ -310,15 +399,19 @@ def _get_context_for_topic(index: VectorStoreIndex, topic: str) -> str:
         return ""
 
 
-def generate_fill_question(index: VectorStoreIndex) -> tuple[str, str, str, str]:
+def generate_fill_question(index: VectorStoreIndex, topic: str | None = None) -> tuple[str, str, str, str]:
     """生成填空题。
+
+    Args:
+        index: 向量索引
+        topic: 指定主题，为 None 时自动选择
 
     Returns:
         (题目, 参考上下文, 题型标识"fill", 主题)
     """
     from llama_index.core import Settings
 
-    topic = _pick_topic(index)
+    topic = topic or _pick_topic(index)
     context = _get_context_for_topic(index, topic)
     if not context:
         return "笔记内容不足，无法生成题目", "", "fill", topic
@@ -383,15 +476,19 @@ def parse_judge_result(result: str) -> bool | None:
     return None
 
 
-def generate_choice_question(index: VectorStoreIndex) -> tuple[str, str, str, str]:
+def generate_choice_question(index: VectorStoreIndex, topic: str | None = None) -> tuple[str, str, str, str]:
     """生成选择题。
+
+    Args:
+        index: 向量索引
+        topic: 指定主题，为 None 时自动选择
 
     Returns:
         (题目, 参考上下文, 题型标识"choice", 主题)
     """
     from llama_index.core import Settings
 
-    topic = _pick_topic(index)
+    topic = topic or _pick_topic(index)
     context = _get_context_for_topic(index, topic)
     if not context:
         return "笔记内容不足，无法生成题目", "", "choice", topic
@@ -407,15 +504,19 @@ def generate_choice_question(index: VectorStoreIndex) -> tuple[str, str, str, st
     return question_text, context, "choice", topic
 
 
-def generate_judge_question(index: VectorStoreIndex) -> tuple[str, str, str, str]:
+def generate_judge_question(index: VectorStoreIndex, topic: str | None = None) -> tuple[str, str, str, str]:
     """生成判断题。
+
+    Args:
+        index: 向量索引
+        topic: 指定主题，为 None 时自动选择
 
     Returns:
         (题目, 参考上下文, 题型标识"judge", 主题)
     """
     from llama_index.core import Settings
 
-    topic = _pick_topic(index)
+    topic = topic or _pick_topic(index)
     context = _get_context_for_topic(index, topic)
     if not context:
         return "笔记内容不足，无法生成题目", "", "judge", topic
@@ -439,13 +540,14 @@ QUIZ_GENERATORS = {
 
 
 def generate_question(
-    index: VectorStoreIndex, quiz_type: str = "mix"
+    index: VectorStoreIndex, quiz_type: str = "mix", topic: str | None = None
 ) -> tuple[str, str, str, str]:
     """基于笔记内容生成一个测试问题。
 
     Args:
         index: 向量索引
         quiz_type: 题型 - "fill"填空题, "choice"选择题, "judge"判断题, "mix"混合
+        topic: 指定出题主题，为 None 时自动选择
 
     Returns:
         (问题文本, 参考上下文, 题型标识, 主题) 元组
@@ -454,7 +556,62 @@ def generate_question(
         quiz_type = random.choice(["fill", "choice", "judge"])
 
     generator = QUIZ_GENERATORS.get(quiz_type, generate_fill_question)
-    return generator(index)
+
+    for attempt in range(MAX_DEDUP_RETRIES + 1):
+        question_text, context, q_type, used_topic = generator(index, topic=topic)
+        if attempt < MAX_DEDUP_RETRIES and _is_duplicate_question(question_text):
+            log.debug("题目重复，重新生成 (第 %d 次重试)", attempt + 1)
+            continue
+        _add_recent_question(question_text)
+        return question_text, context, q_type, used_topic
+
+    _add_recent_question(question_text)
+    return question_text, context, q_type, used_topic
+
+
+def generate_review_question(index: VectorStoreIndex) -> tuple[str, str, str, str] | None:
+    """从到期复习记录中取题，若无到期题目则返回 None。
+
+    Args:
+        index: 向量索引
+
+    Returns:
+        (问题文本, 参考上下文, 题型标识, 主题) 元组，或 None
+    """
+    from history import get_due_reviews
+
+    due = get_due_reviews(limit=1)
+    if not due:
+        return None
+
+    record = due[0]
+    question_text = record.get("question", "")
+    q_type = record.get("quiz_type", "fill")
+    topic = record.get("topic", "")
+
+    context = _get_context_for_topic(index, topic) if topic else ""
+    return question_text, context, q_type, topic
+
+
+def generate_batch_questions(
+    index: VectorStoreIndex, count: int = 5, quiz_type: str = "mix", topic: str | None = None
+) -> list[tuple[str, str, str, str]]:
+    """批量生成不重复的测试题目。
+
+    Args:
+        index: 向量索引
+        count: 生成题目数量
+        quiz_type: 题型 - "fill"/"choice"/"judge"/"mix"
+        topic: 指定出题主题，为 None 时自动选择
+
+    Returns:
+        题目列表，每个元素为 (问题文本, 参考上下文, 题型标识, 主题) 元组
+    """
+    questions = []
+    for _ in range(count):
+        q_text, context, q_type, used_topic = generate_question(index, quiz_type, topic=topic)
+        questions.append((q_text, context, q_type, used_topic))
+    return questions
 
 
 def judge_answer(

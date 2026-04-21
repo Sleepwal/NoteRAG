@@ -16,7 +16,7 @@ NOTES_DIR = Path(os.getenv("NOTES_DIR", str(BASE_DIR / "notes")))
 CHROMA_DIR = Path(os.getenv("CHROMA_DIR", str(BASE_DIR / "chroma_db")))
 
 LLM_MODEL = os.getenv("LLM_MODEL", "@cf/meta/llama-3-8b-instruct")
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "@cf/baai/bge-small-en-v1.5")
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "@cf/baai/bge-m3")
 
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "512"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "50"))
@@ -29,6 +29,10 @@ TEMPERATURE = float(os.getenv("TEMPERATURE", "0.7"))
 
 WEB_HOST = os.getenv("WEB_HOST", "127.0.0.1")
 WEB_PORT = int(os.getenv("WEB_PORT", "7860"))
+
+CONVERSATION_MEMORY_ROUNDS = int(os.getenv("CONVERSATION_MEMORY_ROUNDS", "5"))
+
+PROMPTS_DIR = Path(os.getenv("PROMPTS_DIR", str(BASE_DIR / "prompts")))
 
 CF_API_BASE = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1"
 

@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 import config
 from logger import get_logger
@@ -182,3 +182,209 @@ def get_weak_topics() -> list[str]:
     """
     stats = get_stats()
     return [wt["topic"] for wt in stats["weak_topics"]]
+
+
+def get_wrong_records(limit: int = 50) -> list[dict]:
+    """获取错题记录列表。
+
+    Args:
+        limit: 最多返回的记录数
+
+    Returns:
+        错题记录列表，每条包含 question、user_answer、topic、quiz_type、timestamp
+    """
+    history = load_history()
+    wrong = [r for r in history if not r.get("is_correct")]
+    return wrong[-limit:]
+
+
+def format_wrong_records(records: list[dict]) -> str:
+    """将错题记录格式化为可读字符串。
+
+    Args:
+        records: get_wrong_records() 返回的记录列表
+
+    Returns:
+        格式化的错题本字符串
+    """
+    if not records:
+        return "暂无错题记录。"
+
+    lines = ["=== 错题本 ==="]
+    type_labels = {"fill": "填空题", "choice": "选择题", "judge": "判断题", "unknown": "未知"}
+    for i, r in enumerate(records, 1):
+        qt = type_labels.get(r.get("quiz_type", "unknown"), r.get("quiz_type", "未知"))
+        topic = r.get("topic", "未知")
+        lines.append(f"\n--- 第 {i} 题 ({qt} | 主题: {topic}) ---")
+        lines.append(f"题目: {r.get('question', '未知')}")
+        lines.append(f"你的回答: {r.get('user_answer', '未知')}")
+        lines.append(f"时间: {r.get('timestamp', '未知')}")
+    return "\n".join(lines)
+
+
+REVIEW_INTERVALS = [1, 2, 4, 7, 14]
+
+
+def _calculate_next_review(is_correct: bool, review_count: int) -> str:
+    """计算下次复习时间。
+
+    Args:
+        is_correct: 本次回答是否正确
+        review_count: 已复习次数
+
+    Returns:
+        下次复习时间的 ISO 格式字符串
+    """
+    if not is_correct:
+        interval_days = 1
+    else:
+        idx = min(review_count, len(REVIEW_INTERVALS) - 1)
+        interval_days = REVIEW_INTERVALS[idx]
+    next_time = datetime.now() + timedelta(days=interval_days)
+    return next_time.isoformat()
+
+
+def update_review_schedule(question: str, is_correct: bool) -> None:
+    """更新题目的复习计划。
+
+    Args:
+        question: 题目文本
+        is_correct: 本次回答是否正确
+    """
+    _ensure_history_file()
+    history = load_history()
+
+    for record in reversed(history):
+        if record.get("question") == question:
+            review_count = record.get("review_count", 0) + 1
+            record["review_count"] = review_count
+            record["next_review"] = _calculate_next_review(is_correct, review_count)
+            break
+
+    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+        json.dump(history, f, ensure_ascii=False, indent=2)
+
+
+def get_due_reviews(limit: int = 20) -> list[dict]:
+    """获取到期需要复习的题目。
+
+    Args:
+        limit: 最多返回的记录数
+
+    Returns:
+        到期复习记录列表
+    """
+    history = load_history()
+    now = datetime.now().isoformat()
+    due = []
+    seen_questions = set()
+
+    for r in reversed(history):
+        question = r.get("question", "")
+        if not question or question in seen_questions:
+            continue
+        next_review = r.get("next_review")
+        if next_review and next_review <= now:
+            due.append(r)
+            seen_questions.add(question)
+        if len(due) >= limit:
+            break
+
+    return due
+
+
+def format_due_reviews(records: list[dict]) -> str:
+    """将到期复习记录格式化为可读字符串。
+
+    Args:
+        records: get_due_reviews() 返回的记录列表
+
+    Returns:
+        格式化的复习计划字符串
+    """
+    if not records:
+        return "暂无到期需复习的题目。"
+
+    lines = ["=== 待复习题目 ==="]
+    type_labels = {"fill": "填空题", "choice": "选择题", "judge": "判断题", "unknown": "未知"}
+    for i, r in enumerate(records, 1):
+        qt = type_labels.get(r.get("quiz_type", "unknown"), r.get("quiz_type", "未知"))
+        topic = r.get("topic", "未知")
+        review_count = r.get("review_count", 0)
+        lines.append(f"\n--- 第 {i} 题 ({qt} | 主题: {topic} | 复习 {review_count} 次) ---")
+        lines.append(f"题目: {r.get('question', '未知')}")
+        lines.append(f"你的回答: {r.get('user_answer', '未知')}")
+    return "\n".join(lines)
+
+
+def export_to_csv(output_path: str | Path) -> str:
+    """导出测验记录为 CSV 文件。
+
+    Args:
+        output_path: 输出文件路径
+
+    Returns:
+        导出结果消息
+    """
+    import csv
+
+    history = load_history()
+    if not history:
+        return "暂无测验记录可导出"
+
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        with open(output_path, "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["题目", "用户回答", "是否正确", "题型", "主题", "时间"])
+            for r in history:
+                writer.writerow([
+                    r.get("question", ""),
+                    r.get("user_answer", ""),
+                    "正确" if r.get("is_correct") else "错误",
+                    r.get("quiz_type", ""),
+                    r.get("topic", ""),
+                    r.get("timestamp", ""),
+                ])
+        log.info("导出 %d 条记录到 %s", len(history), output_path)
+        return f"已导出 {len(history)} 条记录到 {output_path}"
+    except Exception as e:
+        return f"导出失败: {e}"
+
+
+def export_wrong_to_csv(output_path: str | Path) -> str:
+    """导出错题记录为 CSV 文件。
+
+    Args:
+        output_path: 输出文件路径
+
+    Returns:
+        导出结果消息
+    """
+    import csv
+
+    records = get_wrong_records()
+    if not records:
+        return "暂无错题记录可导出"
+
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        with open(output_path, "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["题目", "用户回答", "题型", "主题", "时间"])
+            for r in records:
+                writer.writerow([
+                    r.get("question", ""),
+                    r.get("user_answer", ""),
+                    r.get("quiz_type", ""),
+                    r.get("topic", ""),
+                    r.get("timestamp", ""),
+                ])
+        log.info("导出 %d 条错题到 %s", len(records), output_path)
+        return f"已导出 {len(records)} 条错题到 {output_path}"
+    except Exception as e:
+        return f"导出失败: {e}"
