@@ -22,6 +22,20 @@
 - **修复**: 改用 `chat()` 非流式方法获取完整响应，再以 8 字符分块模拟流式输出给 Gradio，避免生成器并发冲突
 - **修复版本**: 0.9.0
 
+## Bug #8: 选择题无法选择答案，Radio 被回调清空
+
+- **文件**: `web.py:128-158, 383-387`
+- **错误信息**: 选择题选项点击后立即被清空，评判区域显示"请先选择答案"错误
+- **触发场景**: Web UI 知识测验界面生成选择题后，点击 A/B/C/D 选项无法选中
+- **根因**: 两个问题叠加：
+  1. `choice_radio.change` 的 `outputs` 包含 `choice_radio` 自身，而 `fn_quiz_submit_choice` 返回 `""` 作为第一个输出，将 Radio 的值设为空字符串，清除了用户的选择
+  2. `fn_quiz_generate` 更新 Radio 的 `choices` 时也会触发 `change` 事件，此时 `choice=None`，回调返回"请先选择答案"错误
+- **修复**:
+  - `fn_quiz_submit_choice` 返回值从 3 个改为 2 个（移除第一个用于清空 Radio 的 `""`）
+  - `choice_radio.change` 的 `outputs` 从 `[choice_radio, judge_output, quiz_state]` 改为 `[judge_output, quiz_state]`
+  - `choice=None` 时静默返回，不显示错误提示
+- **修复版本**: 0.9.0
+
 ## Bug #6: Web UI 布局左侧空白，内容宽度不足
 
 - **文件**: `web.py:327-335`

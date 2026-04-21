@@ -125,14 +125,14 @@ def fn_quiz_submit_text(user_answer: str, state: dict) -> tuple[str, str, dict]:
     return "", result, state
 
 
-def fn_quiz_submit_choice(choice: str, state: dict) -> tuple[str, str, dict]:
+def fn_quiz_submit_choice(choice: str, state: dict) -> tuple[str, dict]:
     """提交选择题答案并判题。"""
     if not state or not choice:
-        return "", "请先选择答案", state
+        return "", state
 
     idx, err = _ensure_index()
     if idx is None:
-        return "", err, state
+        return err, state
 
     question = state["question"]
     context = state["context"]
@@ -155,7 +155,7 @@ def fn_quiz_submit_choice(choice: str, state: dict) -> tuple[str, str, dict]:
         quiz_type=q_type,
     )
     update_review_schedule(question, parse_judge_result(result) is True)
-    return "", result, state
+    return result, state
 
 
 def _judge(idx, question, user_answer, context, q_type, topic) -> str:
@@ -383,7 +383,7 @@ with gr.Blocks(title="Note RAG - 笔记检索增强系统") as demo:
             choice_radio.change(
                 fn_quiz_submit_choice,
                 inputs=[choice_radio, quiz_state],
-                outputs=[choice_radio, judge_output, quiz_state],
+                outputs=[judge_output, quiz_state],
             )
 
         with gr.TabItem("笔记浏览"):
