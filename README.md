@@ -2,6 +2,26 @@
 
 基于 [LlamaIndex](https://github.com/run-llama/llama_index) 和 [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/) 的本地笔记 RAG（Retrieval-Augmented Generation）系统。支持 Markdown/PDF 笔记的向量化存储、语义检索、AI 问答和知识测验。
 
+
+
+## 界面
+
+![image-20260421212707853](./assets/image-20260421212707853.png)
+
+
+
+![image-20260421213005427](./assets/image-20260421213005427.png)
+
+
+
+![image-20260421213029491](./assets/image-20260421213029491.png)
+
+
+
+![image-20260421213049649](./assets/image-20260421213049649.png)
+
+
+
 ## 功能特性
 
 - **多轮对话**：上下文记忆，支持追问和关联查询
