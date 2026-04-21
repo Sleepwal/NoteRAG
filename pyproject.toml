@@ -1,6 +1,6 @@
 [project]
 name = "note-rag"
-version = "0.7.0"
+version = "0.8.0"
 description = "Local note RAG system based on LlamaIndex and Cloudflare Workers AI"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -15,6 +15,8 @@ dependencies = [
     "gradio>=5.0.0",
     "pytest>=8.0.0",
     "openai>=1.0.0",
+    "pypdf>=4.0.0",
+    "pyyaml>=6.0.0",
 ]
 
 [[tool.uv.index]]

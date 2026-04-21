@@ -1,0 +1,16 @@
+services:
+  note-rag:
+    build: .
+    ports:
+      - "7860:7860"
+    volumes:
+      - ./notes:/app/notes
+      - ./index:/app/index
+      - ./data:/app/data
+      - ./.env:/app/.env:ro
+    environment:
+      - NOTES_DIR=/app/notes
+      - INDEX_DIR=/app/index
+      - WEB_HOST=0.0.0.0
+      - WEB_PORT=7860
+    restart: unless-stopped
